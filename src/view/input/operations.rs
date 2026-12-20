@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Unknown
+// SPDX-License-Identifier: MPL-2.0
 //! FilesWindow file operations, undo/transfer/conflict handling and context menus.
 
 use super::*;

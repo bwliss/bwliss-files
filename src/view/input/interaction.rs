@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Unknown
+// SPDX-License-Identifier: MPL-2.0
 //! FilesWindow preview, dialogs, animation tick, pointer and hit-test interaction.
 
 use super::*;

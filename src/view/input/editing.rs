@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Unknown
+// SPDX-License-Identifier: MPL-2.0
 //! FilesWindow rename, path editing, scroll/zoom and keyboard handling.
 
 use super::*;

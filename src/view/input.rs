@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Unknown
+// SPDX-License-Identifier: MPL-2.0
 //! FilesWindow interaction: navigation, tabs, selection and file actions.
 
 use super::*;

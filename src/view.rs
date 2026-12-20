@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Unknown
+// SPDX-License-Identifier: MPL-2.0
 //! Native Files toplevel: navigation, tabs, previews, selection and file actions.
 
 use super::ops::{

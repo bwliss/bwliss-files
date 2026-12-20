@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Bwliss Files — a native Rust/Vulkan file manager for KitWM"
-license = "LicenseRef-Unknown"
+license = "MPL-2.0"
 repository = "https://git.buwryy.net/bwliss/bwliss-files"
-authors = ["Bwliss contributors"]
+authors = ["buwryy <hello@buwryy.net>"]
 
 [[bin]]
 name = "bwliss-files"
