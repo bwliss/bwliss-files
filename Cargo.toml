@@ -1,0 +1,25 @@
+[package]
+name = "bwliss-files"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Bwliss Files — a native Rust/Vulkan file manager for KitWM"
+license = "LicenseRef-Unknown"
+repository = "https://git.buwryy.net/bwliss/bwliss-files"
+authors = ["Bwliss contributors"]
+
+[[bin]]
+name = "bwliss-files"
+path = "src/main.rs"
+
+[dependencies]
+bwliss-core = { path = "../bwliss-core" }
+configure-system = { path = "../configure-system" }
+glint = { path = "../libglint", default-features = false, features = ["client"] }
+calloop = "0.14.5"
+calloop-wayland-source = "0.4.1"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+raw-window-handle = "0.6.2"
+serde_json = "1.0"
+smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
+wayland-client = { version = "0.31.15", features = ["system"] }
