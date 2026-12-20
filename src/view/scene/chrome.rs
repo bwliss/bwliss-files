@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! FilesWindow path-bar, sidebar and hint rendering.
 
+use crate::render::icon_vcenter;
 use super::*;
 
 impl FilesWindow {
@@ -44,7 +45,7 @@ impl FilesWindow {
         let draw_icon = |scene: &mut Scene, cx: f32, cy: f32, name: &str, size: f32, color| {
             scene.text_anchored(
                 cx,
-                text_vcenter(cy, size),
+                icon_vcenter(cy, size),
                 name,
                 size,
                 400,
@@ -447,7 +448,7 @@ impl FilesWindow {
                 if !suppress_text {
                     scene.text_anchored(
                         heading_rect.x + dp(10.),
-                        text_vcenter(heading_rect.cy(), dp(13.)),
+                        icon_vcenter(heading_rect.cy(), dp(13.)),
                         if self.sections_open[section_index] {
                             "expand_more"
                         } else {
@@ -560,7 +561,7 @@ impl FilesWindow {
                         let color = mix_rgb(if active { accent } else { dim }, on_accent_container, sel_t * 0.85);
                         scene.text_anchored(
                             rect.x + dp(24.),
-                            text_vcenter(rect.cy(), dp(19.)),
+                            icon_vcenter(rect.cy(), dp(19.)),
                             *glyph_name,
                             dp(19.),
                             400,

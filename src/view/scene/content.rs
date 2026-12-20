@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! FilesWindow preview, dialog and menu rendering.
 
+use crate::render::icon_vcenter;
 use super::*;
 
 impl FilesWindow {
@@ -251,7 +252,7 @@ impl FilesWindow {
             } else {
                 scene.text_anchored(
                     hero.cx(),
-                    text_vcenter(hero.cy(), (hero.h * 0.5).min(dp(96.))),
+                    icon_vcenter(hero.cy(), (hero.h * 0.5).min(dp(96.))),
                     glyph_name,
                     (hero.h * 0.5).min(dp(96.)),
                     400,
@@ -733,7 +734,7 @@ impl FilesWindow {
             };
             scene.text_anchored(
                 rect.x + dp(18.),
-                text_vcenter(rect.cy(), dp(17.)),
+                icon_vcenter(rect.cy(), dp(17.)),
                 if item.checked && !item.icon.is_empty() {
                     item.icon
                 } else if item.icon.is_empty() {

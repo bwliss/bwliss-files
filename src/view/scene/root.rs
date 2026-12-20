@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! FilesWindow top-level scene composition and rendering.
 
+use crate::render::icon_vcenter;
 use super::*;
 
 impl FilesWindow {
@@ -83,7 +84,7 @@ impl FilesWindow {
         let icon = |scene: &mut Scene, cx: f32, cy: f32, name: &str, size: f32, color: [f32; 4]| {
             scene.text_anchored(
                 cx,
-                text_vcenter(cy, size),
+                icon_vcenter(cy, size),
                 name,
                 size,
                 400,
