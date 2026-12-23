@@ -189,7 +189,7 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    pub fn handle_axis(&mut self, vertical: &AxisScroll, source: Option<AxisSource>) {
+    pub fn handle_axis(&mut self, horizontal: &AxisScroll, vertical: &AxisScroll, source: Option<AxisSource>) {
         if self.dialog.is_some() || self.menu.is_some() {
             return;
         }
@@ -220,6 +220,39 @@ impl FilesWindow {
             Some(AxisSource::Finger | AxisSource::Continuous)
         );
         let (px, py) = self.pointer_pos;
+        if self.layout.path_max_scroll > 0.0 && self.layout.path_bar.contains(px, py) {
+            let delta = if touchpad {
+                (horizontal.absolute + vertical.absolute) as f32 * 2.0
+            } else {
+                let steps = if horizontal.value120 != 0 {
+                    horizontal.value120 as f32 / 120.0
+                } else if horizontal.discrete != 0 {
+                    horizontal.discrete as f32
+                } else if horizontal.absolute != 0.0 {
+                    horizontal.absolute as f32 / 15.0
+                } else if vertical.value120 != 0 {
+                    vertical.value120 as f32 / 120.0
+                } else if vertical.discrete != 0 {
+                    vertical.discrete as f32
+                } else if vertical.absolute != 0.0 {
+                    vertical.absolute as f32 / 15.0
+                } else {
+                    0.0
+                };
+                steps * ROW_H * 1.8 * self.scene_scale()
+            };
+            if delta != 0.0 {
+                let current = if self.path_scroll_follow_end {
+                    self.layout.path_max_scroll
+                } else {
+                    self.path_scroll.clamp(0.0, self.layout.path_max_scroll)
+                };
+                self.path_scroll = (current + delta).clamp(0.0, self.layout.path_max_scroll);
+                self.path_scroll_follow_end = false;
+                self.dirty = true;
+            }
+            return;
+        }
         if self.layout.sidebar.w > 1.0 && self.layout.sidebar.contains(px, py) {
             let delta = if touchpad {
                 if vertical.stop {
@@ -275,18 +308,25 @@ impl FilesWindow {
             }
             let step = (ROW_H * 3.0).max(96.0);
             let delta = steps * step * self.scene_scale();
+            let (motion_scale, reduced_motion) = (self.motion_scale, self.reduced_motion);
             if let Some(tab) = self.active_tab_mut() {
                 tab.coasting = false;
                 tab.pad_velocity = 0.0;
                 let base = tab.scroll_anim.map_or(tab.scroll_target, |anim| anim.to);
                 let target = (base + delta).clamp(0.0, max_scroll);
                 tab.scroll_target = target;
-                tab.scroll_anim = Some(ScrollAnim {
-                    from: tab.scroll_y,
-                    to: target,
-                    elapsed: 0.0,
-                    duration: 0.16,
-                });
+                let duration = scroll_duration(0.16, motion_scale, reduced_motion);
+                if duration <= 0.0 {
+                    tab.scroll_y = target;
+                    tab.scroll_anim = None;
+                } else {
+                    tab.scroll_anim = Some(ScrollAnim {
+                        from: tab.scroll_y,
+                        to: target,
+                        elapsed: 0.0,
+                        duration,
+                    });
+                }
             }
         }
         self.dirty = true;
@@ -964,6 +1004,7 @@ impl FilesWindow {
         let row_h = self.layout.row_h.max(1.0);
         let view_h = self.layout.viewport.h.max(1.0);
         let max_scroll = self.max_scroll;
+        let (motion_scale, reduced_motion) = (self.motion_scale, self.reduced_motion);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -986,12 +1027,17 @@ impl FilesWindow {
             }
         }
         if (tab.scroll_y - tab.scroll_target).abs() > 0.5 && tab.scroll_anim.is_none() {
-            tab.scroll_anim = Some(ScrollAnim {
-                from: tab.scroll_y,
-                to: tab.scroll_target,
-                elapsed: 0.0,
-                duration: 0.14,
-            });
+            let duration = scroll_duration(0.14, motion_scale, reduced_motion);
+            if duration <= 0.0 {
+                tab.scroll_y = tab.scroll_target;
+            } else {
+                tab.scroll_anim = Some(ScrollAnim {
+                    from: tab.scroll_y,
+                    to: tab.scroll_target,
+                    elapsed: 0.0,
+                    duration,
+                });
+            }
         } else if let Some(anim) = &mut tab.scroll_anim {
             anim.to = tab.scroll_target;
         } else {

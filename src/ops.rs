@@ -128,6 +128,562 @@ fn deletion_date_now() -> String {
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderError {
+    PermissionDenied {
+        path: PathBuf,
+        owner: Option<String>,
+        message: String,
+    },
+    Other(String),
+}
+
+impl std::fmt::Display for FolderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PermissionDenied { message, .. } | Self::Other(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+pub struct FolderLoadResult {
+    pub entries: Result<Vec<Entry>, FolderError>,
+    pub free_bytes: Option<u64>,
+    pub as_admin: bool,
+}
+
+const ADMIN_LIST_LIMIT: usize = 50_000;
+
+pub fn parse_passwd_owner(passwd: &str, uid: u32) -> Option<String> {
+    let target = uid.to_string();
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let _pw = fields.next();
+        let line_uid = fields.next();
+        if line_uid == Some(target.as_str()) && !name.is_empty() {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+pub fn lookup_owner_name(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = fs::metadata(path).ok()?.uid();
+        if uid == 0 {
+            return Some("root".to_owned());
+        }
+        let passwd = fs::read_to_string("/etc/passwd").ok()?;
+        parse_passwd_owner(&passwd, uid).or_else(|| Some(format!("user {uid}")))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub fn read_folder_detailed(path: &Path) -> Result<Vec<Entry>, FolderError> {
+    read_folder(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::PermissionDenied {
+            FolderError::PermissionDenied {
+                path: path.to_path_buf(),
+                owner: lookup_owner_name(path),
+                message: "An administrator's password opens this folder.".to_owned(),
+            }
+        } else {
+            FolderError::Other(err.to_string())
+        }
+    })
+}
+
+pub fn free_disk_space(path: &Path) -> Option<u64> {
+    let output = Command::new("df")
+        .args(["-B1", "--output=avail", "--"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().nth(1)?.trim().parse::<u64>().ok()
+}
+
+pub fn load_folder_worker(path: &Path) -> FolderLoadResult {
+    let entries = read_folder_detailed(path);
+    let free_bytes = if entries.is_ok() {
+        free_disk_space(path)
+    } else {
+        None
+    };
+    FolderLoadResult {
+        entries,
+        free_bytes,
+        // A root process lists (and later edits) as administrator; the
+        // per-tab elevated listing helper is no longer used by the UI.
+        as_admin: is_root_process(),
+    }
+}
+
+pub fn entries_to_json(entries: &[Entry]) -> String {
+    let items: Vec<Value> = entries
+        .iter()
+        .take(ADMIN_LIST_LIMIT)
+        .map(|entry| {
+            let secs = entry
+                .modified
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            let raw_name = entry
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| entry.name.clone());
+            json!({
+                "name": raw_name,
+                "folder": entry.folder,
+                "bytes": entry.bytes,
+                "modified": secs,
+                "symlink": entry.symlink,
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+pub fn entries_from_json(parent: &Path, raw: &str) -> Result<Vec<Entry>, String> {
+    let values: Vec<Value> = serde_json::from_str(raw).map_err(|err| err.to_string())?;
+    let mut entries = Vec::with_capacity(values.len());
+    for item in values.into_iter().take(ADMIN_LIST_LIMIT) {
+        let Some(raw_name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if raw_name.is_empty() || raw_name.contains('/') {
+            continue;
+        }
+        let folder = item.get("folder").and_then(Value::as_bool).unwrap_or(false);
+        let bytes = item.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+        let symlink = item.get("symlink").and_then(Value::as_bool).unwrap_or(false);
+        let modified = item
+            .get("modified")
+            .and_then(Value::as_u64)
+            .map(|secs| UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        let modified_text = modified.map(format_modified).unwrap_or_default();
+        let size = if folder {
+            String::new()
+        } else {
+            format_size(bytes)
+        };
+        let display_name = raw_name.replace(char::is_control, " ");
+        entries.push(Entry {
+            path: parent.join(raw_name),
+            name: display_name,
+            folder,
+            bytes,
+            size,
+            modified,
+            modified_text,
+            symlink,
+        });
+    }
+    entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
+    Ok(entries)
+}
+
+pub fn run_admin_list_cli(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("path must be absolute".to_owned());
+    }
+    let entries = read_folder(path).map_err(|err| err.to_string())?;
+    println!("{}", entries_to_json(&entries));
+    Ok(())
+}
+
+/// Friendly classification of a failed `pkexec` run.
+///
+/// `pkexec` exits 126 when the user dismisses the authentication dialog
+/// and 127 when authorization could not be obtained. With the internal
+/// textual agent disabled it can also fail by trying to open `/dev/tty`
+/// (ENXIO, "No such device or address") in a GUI process that has no
+/// controlling terminal; that raw stderr must never reach the error card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdminFailure {
+    Cancelled,
+    NoAgent,
+    /// Carries the message to show: pkexec's stderr when it has one,
+    /// otherwise a generic failure line.
+    Failed(String),
+}
+
+impl AdminFailure {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Cancelled => "Authentication was cancelled.",
+            Self::NoAgent => {
+                "No authentication agent is available — start Bwliss and try again"
+            }
+            Self::Failed(message) => message,
+        }
+    }
+}
+
+/// Pure classification of a pkexec exit code plus its stderr text.
+pub fn classify_admin_failure(code: Option<i32>, stderr: &str) -> AdminFailure {
+    // 126 takes precedence: the user dismissed the dialog, whatever
+    // pkexec printed along the way.
+    if code == Some(126) {
+        return AdminFailure::Cancelled;
+    }
+    let trimmed = stderr.trim();
+    // 127 means authorization could not be obtained (no agent answered,
+    // or authentication failed) — never surface the raw stderr for it.
+    let lower = stderr.to_ascii_lowercase();
+    let missing_agent = code == Some(127)
+        || lower.contains("/dev/tty")
+        || lower.contains("no such device or address")
+        || lower.contains("device not configured")
+        || lower.contains("no authentication agent")
+        || lower.contains("authentication agent is not available")
+        || lower.contains("authentication agent not available");
+    if missing_agent {
+        return AdminFailure::NoAgent;
+    }
+    if trimmed.is_empty() {
+        AdminFailure::Failed("Administrator authentication failed.".to_owned())
+    } else {
+        AdminFailure::Failed(trimmed.to_owned())
+    }
+}
+
+/// Retained helper: elevated listing without a full root window. The UI
+/// no longer calls this (administrator access is a root instance now),
+/// but the classification tests keep it exercised.
+#[allow(dead_code)]
+pub fn admin_list_folder(path: &Path) -> FolderLoadResult {
+    let owner = lookup_owner_name(path);
+    let make_err = |message: String| FolderLoadResult {
+        entries: Err(FolderError::PermissionDenied {
+            path: path.to_path_buf(),
+            owner: owner.clone(),
+            message,
+        }),
+        free_bytes: None,
+        as_admin: false,
+    };
+    if !path.is_absolute() {
+        return make_err("Cannot elevate a relative folder path.".to_owned());
+    }
+    let exe = match env::current_exe() {
+        Ok(exe) => exe,
+        Err(err) => return make_err(format!("Could not locate helper executable: {err}")),
+    };
+    // --disable-internal-agent: never fall back to pkexec's textual
+    // /dev/tty prompt (absent in this GUI process). The shell's graphical
+    // agent answers instead; standalone, classify_admin_failure turns the
+    // failure into a friendly message.
+    let output = match Command::new("pkexec")
+        .arg("--disable-internal-agent")
+        .arg(&exe)
+        .arg("--admin-list")
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return make_err("pkexec is not installed on this system.".to_owned());
+        }
+        Err(err) if err.raw_os_error() == Some(6) => {
+            // ENXIO: no controlling terminal for a textual agent.
+            return make_err(AdminFailure::NoAgent.message().to_owned());
+        }
+        Err(err) => return make_err(format!("Could not start polkit: {err}")),
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = classify_admin_failure(output.status.code(), &stderr)
+            .message()
+            .to_owned();
+        return make_err(message);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    match entries_from_json(path, &stdout) {
+        Ok(entries) => FolderLoadResult {
+            entries: Ok(entries),
+            free_bytes: free_disk_space(path),
+            as_admin: true,
+        },
+        Err(err) => make_err(format!("Could not read elevated directory listing: {err}")),
+    }
+}
+
+/// Parses the effective uid (second field of the `Uid:` line) from
+/// `/proc/self/status` contents. Pure so it can be tested without /proc.
+pub fn parse_effective_uid(status: &str) -> Option<u32> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().nth(1)?.parse().ok();
+        }
+    }
+    None
+}
+
+pub fn effective_uid() -> Option<u32> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    parse_effective_uid(&status)
+}
+
+pub fn is_root_process() -> bool {
+    effective_uid() == Some(0)
+}
+
+/// Environment variables carried across the pkexec boundary into the
+/// administrator instance. pkexec strips the environment by default;
+/// without these the root process would lose the Wayland display, the
+/// session runtime dir and the user's own configuration (HOME), making
+/// the window unusable or differently themed. Anything not listed here
+/// (LD_* and friends) stays stripped, as polkit intends.
+pub const ADMIN_PRESERVE_ENV: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TERMINAL",
+    "BWLISS_GLINT_LIBRARY",
+    "BWLISS_REDUCED_MOTION",
+    // Invoking user's home, synthesized below when HOME itself would be
+    // reset to the target user's home by pkexec.
+    "BWLISS_FILES_USER_HOME",
+];
+
+/// Builds the `pkexec` launch for a new administrator Files instance at
+/// `path`: `(program, args, env)`. Shared by the CLI `--admin` re-exec
+/// (which waits for it) and the in-window "Open as root" menu actions
+/// (which spawn it detached). The child re-enters this binary with
+/// `--admin`; once its effective uid is 0 it runs directly instead of
+/// elevating again.
+///
+/// The session environment is carried via an `env` wrapper
+/// (`pkexec … env VAR=val … exe`), NOT `--preserve-env=LIST`: the
+/// polkit build on this system rejects the `=LIST` form outright
+/// (exit 127, treated as the program name), which made every launch
+/// fail silently behind a dialog that never appeared.
+pub fn admin_launch_command(path: &Path) -> (String, Vec<String>, Vec<(String, String)>) {
+    let exe = env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "bwliss-files".to_owned());
+    let mut env_pairs: Vec<(String, String)> = ADMIN_PRESERVE_ENV
+        .iter()
+        .filter_map(|name| env::var(name).ok().map(|value| ((*name).to_owned(), value)))
+        .collect();
+    // pkexec resets HOME to the target user's (/root), which would lose
+    // the invoking user's theme cache, preferences and places in the
+    // administrator window. Synthesize the XDG dirs from HOME and carry
+    // the invoking home under BWLISS_FILES_USER_HOME instead.
+    if let Some(home) = env::var("HOME").ok().filter(|h| Path::new(h).is_absolute()) {
+        let base = PathBuf::from(&home);
+        let synthesize = |pairs: &mut Vec<(String, String)>, name: &str, sub: &str| {
+            if !pairs.iter().any(|(key, _)| key == name) {
+                pairs.push((
+                    name.to_owned(),
+                    base.join(sub).to_string_lossy().into_owned(),
+                ));
+            }
+        };
+        synthesize(&mut env_pairs, "XDG_CONFIG_HOME", ".config");
+        synthesize(&mut env_pairs, "XDG_CACHE_HOME", ".cache");
+        synthesize(&mut env_pairs, "XDG_DATA_HOME", ".local/share");
+        if !env_pairs
+            .iter()
+            .any(|(key, _)| key == "BWLISS_FILES_USER_HOME")
+        {
+            env_pairs.push(("BWLISS_FILES_USER_HOME".to_owned(), home));
+        }
+    }
+    // Carry the environment as explicit `env VAR=value` assignments in
+    // argv (see the `--preserve-env=LIST` note above).
+    let mut args = vec!["--disable-internal-agent".to_owned(), "env".to_owned()];
+    for (key, value) in &env_pairs {
+        args.push(format!("{key}={value}"));
+    }
+    args.push(exe);
+    args.push("--admin".to_owned());
+    if !path.as_os_str().is_empty() {
+        args.push(path.to_string_lossy().into_owned());
+    }
+    ("pkexec".to_owned(), args, env_pairs)
+}
+
+/// Waits for the pkexec-elevated instance. Used by the standalone
+/// `--admin` CLI form; the GUI menu spawns the same command detached.
+pub fn run_admin_reexec(path: Option<&Path>) -> Result<(), String> {
+    let (program, args, env_pairs) = admin_launch_command(path.unwrap_or(Path::new("")));
+    let mut command = Command::new(&program);
+    command.args(&args).envs(env_pairs);
+    let status = command
+        .status()
+        .map_err(|err| format!("Could not start polkit: {err}"))?;
+    match status.code() {
+        Some(0) | None => Ok(()),
+        Some(126) => Err(AdminFailure::Cancelled.message().to_owned()),
+        Some(127) => Err(AdminFailure::NoAgent.message().to_owned()),
+        _ => Err("Administrator authentication failed.".to_owned()),
+    }
+}
+
+pub fn is_media_path(path: &Path) -> bool {
+    matches!(
+        extension_lower(path).as_str(),
+        "mp4" | "avi" | "mkv" | "mov" | "wmv" | "flv" | "webm" | "m4v"
+            | "mpg" | "mpeg" | "m2ts" | "ts" | "3gp" | "ogv" | "rm" | "rmvb" | "vob"
+            | "mp3" | "wav" | "flac" | "aac" | "ogg" | "oga" | "wma" | "m4a"
+            | "opus" | "aiff" | "aif" | "ape" | "mka"
+    )
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+pub fn which_in_path(program: &str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        let candidate = dir.join(program);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn resolve_terminal_command(target: &Path) -> Result<(String, Vec<String>), String> {
+    let dir = if target.is_dir() {
+        target.to_path_buf()
+    } else {
+        target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"))
+    };
+    let dir_str = dir.to_string_lossy().into_owned();
+    if which_in_path("ghostty").is_some() {
+        return Ok((
+            "ghostty".to_owned(),
+            vec!["+new-window".to_owned(), format!("--working-directory={dir_str}")],
+        ));
+    }
+    if which_in_path("xdg-terminal-exec").is_some() {
+        return Ok((
+            "xdg-terminal-exec".to_owned(),
+            vec![format!("--dir={dir_str}")],
+        ));
+    }
+    if let Ok(terminal) = env::var("TERMINAL") {
+        let trimmed = terminal.trim();
+        if !trimmed.is_empty() {
+            if trimmed.contains("{}") {
+                return Ok((
+                    "sh".to_owned(),
+                    vec![
+                        "-c".to_owned(),
+                        trimmed.replace("{}", "\"$1\""),
+                        "terminal".to_owned(),
+                        dir_str,
+                    ],
+                ));
+            }
+            return Ok((trimmed.to_owned(), Vec::new()));
+        }
+    }
+    Err("No terminal found".to_owned())
+}
+
+pub fn resolve_zed_command(paths: &[PathBuf]) -> Result<(String, Vec<String>), String> {
+    let args: Vec<String> = if paths.is_empty() {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        vec![home.to_string_lossy().into_owned()]
+    } else {
+        paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    };
+    if let Some(zed) = which_in_path("zed").or_else(|| which_in_path("zeditor")) {
+        return Ok((zed.to_string_lossy().into_owned(), args));
+    }
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        let local_zed = home.join(".local/bin/zed");
+        if is_executable_file(&local_zed) {
+            return Ok((local_zed.to_string_lossy().into_owned(), args));
+        }
+    }
+    if which_in_path("flatpak").is_some() {
+        let mut flatpak_args = vec!["run".to_owned(), "dev.zed.Zed".to_owned()];
+        flatpak_args.extend(args);
+        return Ok(("flatpak".to_owned(), flatpak_args));
+    }
+    Err("Zed is not installed".to_owned())
+}
+
+pub fn resolve_convert_media_command(
+    dir: &Path,
+    paths: &[PathBuf],
+) -> Result<(String, Vec<String>, Vec<(String, String)>), String> {
+    let media: Vec<PathBuf> = paths
+        .iter()
+        .filter(|p| p.is_file() && is_media_path(p))
+        .cloned()
+        .collect();
+    if media.is_empty() {
+        return Err("No media files in selection".to_owned());
+    }
+    let home_helper = env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".local/bin/ski-convert-media"));
+    let helper = home_helper
+        .filter(|p| is_executable_file(p))
+        .or_else(|| which_in_path("ski-convert-media"))
+        .ok_or_else(|| "Convert media helper not found".to_owned())?;
+    let args: Vec<String> = media
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let selected_env = args.join("\n");
+    let envs = vec![
+        ("SKI_CURRENT_DIR".to_owned(), dir.to_string_lossy().into_owned()),
+        ("SKI_SELECTED_FILES".to_owned(), selected_env),
+    ];
+    Ok((helper.to_string_lossy().into_owned(), args, envs))
+}
+
 pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for item in fs::read_dir(path)? {
@@ -952,6 +1508,23 @@ pub fn load_mounts() -> (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) {
     (local, remote)
 }
 
+fn char_width_factor(ch: char) -> f32 {
+    // Tuned to the bundled Google Sans Flex (matches the shell's
+    // `full_text_width` factors): the previous generic factors
+    // under-measured by ~5%, visibly off-centring icon+label groups.
+    match ch {
+        ' ' => 0.28,
+        'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '|' | '\'' | '`' => 0.28,
+        'm' | 'w' | 'M' | 'W' => 0.82,
+        'f' | 't' | 'r' | 'j' => 0.36,
+        '°' => 0.36,
+        c if c.is_ascii_digit() => 0.62,
+        c if c.is_uppercase() => 0.67,
+        c if c.is_ascii() => 0.54,
+        _ => 0.72,
+    }
+}
+
 pub fn ellipsize(text: &str, max_width: f32, size: f32) -> String {
     if max_width <= 0.0 {
         return String::new();
@@ -964,17 +1537,7 @@ pub fn ellipsize(text: &str, max_width: f32, size: f32) -> String {
     let mut out = String::new();
     let mut width = 0.0;
     for ch in text.chars() {
-        let factor = match ch {
-            ' ' => 0.28,
-            'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '|' | '\'' => 0.28,
-            'm' | 'w' | 'M' | 'W' => 0.82,
-            'f' | 't' | 'r' | 'j' => 0.36,
-            c if c.is_ascii_digit() => 0.62,
-            c if c.is_uppercase() => 0.67,
-            c if c.is_ascii() => 0.54,
-            _ => 0.9,
-        };
-        let width_ch = factor * size;
+        let width_ch = char_width_factor(ch) * size;
         if width + width_ch + ellipsis_width > max_width {
             break;
         }
@@ -989,6 +1552,7 @@ pub fn ellipsize(text: &str, max_width: f32, size: f32) -> String {
     out
 }
 
+#[allow(dead_code)]
 pub fn ellipsize_left(text: &str, max_width: f32, size: f32) -> String {
     if max_width <= 0.0 {
         return String::new();
@@ -1009,21 +1573,7 @@ pub fn ellipsize_left(text: &str, max_width: f32, size: f32) -> String {
 }
 
 pub fn text_width_estimate(text: &str, size: f32) -> f32 {
-    text.chars()
-        .map(|ch| {
-            let factor = match ch {
-                ' ' => 0.28,
-                'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '|' | '\'' => 0.28,
-                'm' | 'w' | 'M' | 'W' => 0.82,
-                'f' | 't' | 'r' | 'j' => 0.36,
-                c if c.is_ascii_digit() => 0.62,
-                c if c.is_uppercase() => 0.67,
-                c if c.is_ascii() => 0.54,
-                _ => 0.9,
-            };
-            factor * size
-        })
-        .sum()
+    text.chars().map(|ch| char_width_factor(ch) * size).sum()
 }
 
 pub fn wrap_text(text: &str, max_width: f32, size: f32, max_lines: usize) -> Vec<String> {
@@ -1055,6 +1605,124 @@ pub fn wrap_text(text: &str, max_width: f32, size: f32, max_lines: usize) -> Vec
         }
     }
     lines
+}
+
+/// Monospace advance used for preview wrapping: every cell (after tab
+/// expansion) is 0.6em wide, matching the drawn Mono face closely enough
+/// that wrapped lines stay inside their budget.
+pub const MONO_ADVANCE_EM: f32 = 0.6;
+
+/// Columns a tab advances to in [`wrap_mono_text`].
+pub const MONO_TAB_WIDTH: usize = 4;
+
+/// Wrap text for the monospace preview: tabs expand to the next
+/// [`MONO_TAB_WIDTH`]-column stop, then each source line wraps anywhere
+/// (Lumen-style) so no emitted line exceeds `max_width` at
+/// [`MONO_ADVANCE_EM`] per cell. Blank source lines stay blank. Output is
+/// capped at `max_lines` lines with no ellipsis.
+pub fn wrap_mono_text(
+    text: &str,
+    max_width: f32,
+    size: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_lines == 0 || max_width <= 0.0 || size <= 0.0 {
+        return Vec::new();
+    }
+    let advance = MONO_ADVANCE_EM * size;
+    let mut cols = ((max_width / advance).floor() as usize).min(1_000_000);
+    // Correct float rounding at exact-fit boundaries.
+    while cols > 0 && cols as f32 * advance > max_width {
+        cols -= 1;
+    }
+    while cols < 1_000_000 && (cols + 1) as f32 * advance <= max_width {
+        cols += 1;
+    }
+    if cols == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for source in text.lines() {
+        if out.len() >= max_lines {
+            break;
+        }
+        // Expand tabs against the current column, then chunk the
+        // expanded line into cells-wide pieces. An empty source line
+        // yields one empty output line; an exactly-full final chunk
+        // yields no trailing empty line.
+        let mut current = String::new();
+        let mut col = 0usize;
+        let emit = |current: &mut String, out: &mut Vec<String>| {
+            out.push(std::mem::take(current));
+        };
+        for ch in source.chars() {
+            let width = if ch == '\t' {
+                MONO_TAB_WIDTH - (col % MONO_TAB_WIDTH)
+            } else {
+                1
+            };
+            for _ in 0..width {
+                if col >= cols {
+                    emit(&mut current, &mut out);
+                    col = 0;
+                    if out.len() >= max_lines {
+                        return out;
+                    }
+                }
+                current.push(if ch == '\t' { ' ' } else { ch });
+                col += 1;
+            }
+        }
+        if current.is_empty() && col == 0 {
+            out.push(String::new());
+        } else if col > 0 {
+            emit(&mut current, &mut out);
+        }
+    }
+    out.truncate(max_lines);
+    out
+}
+
+/// Centred icon+label pill geometry (the Unlock/Retry error-card button).
+///
+/// `content_w = icon_w + gap + text_w`; the pill is
+/// `max(content_w + 2·pad, min_w)` wide, and the icon+label group is
+/// centred in it: the icon is centred in its slot and the text starts
+/// right after the gap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PillGeometry {
+    /// Pill width.
+    pub btn_w: f32,
+    /// Icon + gap + text width.
+    pub content_w: f32,
+    /// Absolute x of the icon's centre (for a centre-anchored icon draw).
+    pub icon_cx: f32,
+    /// Absolute x where the label text starts.
+    pub text_x: f32,
+}
+
+pub fn pill_geometry(
+    cx: f32,
+    icon_w: f32,
+    gap: f32,
+    text_w: f32,
+    pad: f32,
+    min_w: f32,
+) -> PillGeometry {
+    let icon_w = icon_w.max(0.0);
+    let gap = gap.max(0.0);
+    let text_w = text_w.max(0.0);
+    let pad = pad.max(0.0);
+    let min_w = min_w.max(0.0);
+    let content_w = icon_w + gap + text_w;
+    let btn_w = (content_w + 2.0 * pad).max(min_w);
+    let group_x = cx - content_w * 0.5;
+    PillGeometry {
+        btn_w,
+        content_w,
+        icon_cx: group_x + icon_w * 0.5,
+        text_x: group_x + icon_w + gap,
+    }
 }
 
 pub fn write_system_clipboard(paths: &[PathBuf], cut: bool) {
@@ -1356,5 +2024,247 @@ mod tests {
         assert_eq!(local[0].1, PathBuf::from("/media/My Drive"));
         assert_eq!(remote.len(), 1);
         assert_eq!(remote[0].1, PathBuf::from("/mnt/share"));
+    }
+
+    #[test]
+    fn passwd_owner_and_admin_json_roundtrip() {
+        let sample = "root:x:0:0:root:/root:/bin/bash\nmiles:x:1000:1000:miles:/home/miles:/bin/zsh\n";
+        assert_eq!(parse_passwd_owner(sample, 0).as_deref(), Some("root"));
+        assert_eq!(parse_passwd_owner(sample, 1000).as_deref(), Some("miles"));
+        assert_eq!(parse_passwd_owner(sample, 9999), None);
+
+        let dir = Path::new("/root");
+        let original = vec![
+            Entry {
+                path: dir.join("secret"),
+                name: "secret".into(),
+                folder: true,
+                bytes: 0,
+                size: String::new(),
+                modified: Some(UNIX_EPOCH + std::time::Duration::from_secs(100)),
+                modified_text: format_modified(UNIX_EPOCH + std::time::Duration::from_secs(100)),
+                symlink: false,
+            },
+            Entry {
+                path: dir.join("a\nb.txt"),
+                name: "a b.txt".into(),
+                folder: false,
+                bytes: 2048,
+                size: format_size(2048),
+                modified: Some(UNIX_EPOCH + std::time::Duration::from_secs(200)),
+                modified_text: format_modified(UNIX_EPOCH + std::time::Duration::from_secs(200)),
+                symlink: true,
+            },
+        ];
+        let encoded = entries_to_json(&original);
+        let decoded = entries_from_json(dir, &encoded).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert!(decoded[0].folder);
+        assert_eq!(decoded[0].path, dir.join("secret"));
+        assert_eq!(decoded[1].name, "a b.txt");
+        assert_eq!(decoded[1].path, dir.join("a\nb.txt"));
+        assert_eq!(decoded[1].size, "2.0 KiB");
+        assert!(decoded[1].symlink);
+    }
+
+    #[test]
+    fn admin_failure_classifies_cancel_missing_agent_and_other() {
+        // 126: user dismissed the dialog, whatever pkexec printed.
+        assert_eq!(
+            classify_admin_failure(Some(126), ""),
+            AdminFailure::Cancelled
+        );
+        assert_eq!(
+            classify_admin_failure(Some(126), "polkit-agent-helper: dismissed"),
+            AdminFailure::Cancelled
+        );
+        assert_eq!(
+            AdminFailure::Cancelled.message(),
+            "Authentication was cancelled."
+        );
+        // 127: authorization could not be obtained — never raw stderr.
+        assert_eq!(classify_admin_failure(Some(127), ""), AdminFailure::NoAgent);
+        assert_eq!(
+            classify_admin_failure(Some(127), "Authentication failed"),
+            AdminFailure::NoAgent
+        );
+        // Textual fallback / ENXIO at any other code: friendly message,
+        // and the raw /dev/tty text must not leak through.
+        for stderr in [
+            "Error opening terminal: /dev/tty: No such device or address",
+            "polkit-agent-helper-1: /dev/tty: No such device or address",
+            "No such device or address",
+            "No authentication agent is available",
+        ] {
+            let failure = classify_admin_failure(Some(1), stderr);
+            assert_eq!(failure, AdminFailure::NoAgent, "stderr: {stderr}");
+            assert!(
+                !failure.message().contains("/dev/tty"),
+                "raw tty text leaked: {stderr}"
+            );
+            assert_eq!(
+                failure.message(),
+                "No authentication agent is available — start Bwliss and try again"
+            );
+        }
+        // Unrelated failures keep their stderr; empty stderr is generic.
+        assert_eq!(
+            classify_admin_failure(Some(1), "  disk exploded  "),
+            AdminFailure::Failed("disk exploded".to_owned())
+        );
+        assert_eq!(
+            classify_admin_failure(None, ""),
+            AdminFailure::Failed("Administrator authentication failed.".to_owned())
+        );
+        assert_eq!(
+            classify_admin_failure(None, "  "),
+            AdminFailure::Failed("Administrator authentication failed.".to_owned())
+        );
+    }
+
+    #[test]
+    fn pill_geometry_centres_the_icon_label_group() {
+        // Minimum-width pill ("Unlock"-sized label): group still centred.
+        let geom = pill_geometry(200.0, 18.0, 8.0, 44.0, 15.0, 116.0);
+        assert_eq!(geom.content_w, 70.0);
+        assert_eq!(geom.btn_w, 116.0);
+        let group_left = geom.icon_cx - 18.0 * 0.5;
+        let group_right = geom.text_x + 44.0;
+        assert_eq!((group_left + group_right) * 0.5, 200.0);
+        assert_eq!(geom.text_x, geom.icon_cx + 9.0 + 8.0);
+        // Long label: pill grows past the minimum with symmetric padding.
+        let geom = pill_geometry(200.0, 18.0, 8.0, 200.0, 15.0, 116.0);
+        assert_eq!(geom.content_w, 226.0);
+        assert_eq!(geom.btn_w, 256.0);
+        let btn_left = 200.0 - geom.btn_w * 0.5;
+        let group_left = geom.icon_cx - 18.0 * 0.5;
+        let group_right = geom.text_x + 200.0;
+        assert_eq!(group_left - btn_left, 15.0);
+        assert_eq!(btn_left + geom.btn_w - group_right, 15.0);
+        // Degenerate widths clamp instead of going negative.
+        let geom = pill_geometry(50.0, -4.0, -1.0, -10.0, -2.0, -8.0);
+        assert_eq!(geom.content_w, 0.0);
+        assert_eq!(geom.btn_w, 0.0);
+        assert_eq!(geom.icon_cx, 50.0);
+    }
+
+    #[test]
+    fn mono_wrap_expands_tabs_and_respects_the_budget() {
+        // 0.6em at size 10 = 6pt per cell; 60pt budget = 10 cells.
+        let lines = wrap_mono_text("\ta\tb", 60.0, 10.0, 4);
+        assert_eq!(lines, vec!["    a   b".to_owned()]);
+        // Tab split across a wrap boundary.
+        let lines = wrap_mono_text("ab\tcdefgh", 30.0, 10.0, 4);
+        assert_eq!(lines, vec!["ab  c".to_owned(), "defgh".to_owned()]);
+        // Exact fit: no trailing empty line; one cell over wraps anywhere.
+        assert_eq!(
+            wrap_mono_text("abcd", 24.0, 10.0, 4),
+            vec!["abcd".to_owned()]
+        );
+        assert_eq!(
+            wrap_mono_text("abcde", 24.0, 10.0, 4),
+            vec!["abcd".to_owned(), "e".to_owned()]
+        );
+        // Blank source lines are preserved; wrapping resets per line.
+        assert_eq!(
+            wrap_mono_text("a\n\nbbbbb", 18.0, 10.0, 8),
+            vec![
+                "a".to_owned(),
+                String::new(),
+                "bbb".to_owned(),
+                "bb".to_owned()
+            ]
+        );
+        // Caps and degenerate inputs.
+        assert_eq!(wrap_mono_text("abcdefgh", 24.0, 10.0, 1).len(), 1);
+        assert!(wrap_mono_text("abc", 24.0, 10.0, 0).is_empty());
+        assert!(wrap_mono_text("abc", 0.0, 10.0, 4).is_empty());
+        assert!(wrap_mono_text("abc", 24.0, 0.0, 4).is_empty());
+        assert!(wrap_mono_text("", 24.0, 10.0, 4).is_empty());
+    }
+
+    #[test]
+    fn mono_wrap_xml_fixture_fits_the_hero_budget() {
+        // A long XML line (the screenshot case): Sans-tuned ellipsizing
+        // let this spill past the card; mono wrapping must not.
+        let xml = "\t<application android:label=\"Bwliss Files \
+                   android:icon=\"@mipmap/ic_launcher\" android:allowBackup=\"true\">";
+        let (max_width, size, max_lines) = (264.0f32, 11.0f32, 6usize);
+        let lines = wrap_mono_text(xml, max_width, size, max_lines);
+        assert!(lines.len() > 1 && lines.len() <= max_lines);
+        for line in &lines {
+            assert!(!line.contains('\t'));
+            assert!(
+                line.chars().count() as f32 * MONO_ADVANCE_EM * size <= max_width + 0.001,
+                "line over budget: {line:?}"
+            );
+        }
+        // Content is preserved: unwrapped output is the tab-expanded line.
+        let joined: String = lines.concat();
+        let expected: String = xml
+            .chars()
+            .enumerate()
+            .flat_map(|(index, ch)| {
+                if ch == '\t' {
+                    let spaces = MONO_TAB_WIDTH - (index % MONO_TAB_WIDTH);
+                    vec![' '; spaces].into_iter().collect::<Vec<_>>()
+                } else {
+                    vec![ch]
+                }
+            })
+            .collect();
+        assert_eq!(joined, expected);
+    }
+
+    #[test]
+    fn media_detection_and_permission_error_display() {
+        assert!(is_media_path(Path::new("/tmp/clip.MP4")));
+        assert!(is_media_path(Path::new("/tmp/track.flac")));
+        assert!(!is_media_path(Path::new("/tmp/readme.md")));
+        let err = FolderError::PermissionDenied {
+            path: PathBuf::from("/root"),
+            owner: Some("root".into()),
+            message: "An administrator's password opens this folder.".into(),
+        };
+        assert_eq!(err.to_string(), "An administrator's password opens this folder.");
+    }
+
+    #[test]
+    fn effective_uid_parses_proc_status() {
+        let status = "Name:\tbwliss-files\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(parse_effective_uid(status), Some(0));
+        let plain = "Uid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(parse_effective_uid(plain), Some(1000));
+        assert_eq!(parse_effective_uid("Name:\tx\n"), None);
+        assert_eq!(parse_effective_uid("Uid:\t1000\n"), None);
+    }
+
+    #[test]
+    fn admin_launch_command_elevates_this_binary_with_preserved_env() {
+        let (program, args, env_pairs) = admin_launch_command(Path::new("/root"));
+        assert_eq!(program, "pkexec");
+        assert!(args.contains(&"--disable-internal-agent".to_string()));
+        // Session env rides as `env VAR=value` argv assignments (the
+        // `--preserve-env=LIST` form is rejected by this polkit build).
+        assert!(args.contains(&"env".to_string()));
+        for var in ["WAYLAND_DISPLAY=", "XDG_RUNTIME_DIR="] {
+            assert!(
+                args.iter().any(|arg| arg.starts_with(var)),
+                "env wrapper must carry {var}: {args:?}"
+            );
+        }
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--preserve-env=")),
+            "do not use the rejected --preserve-env= form: {args:?}"
+        );
+        assert!(args.contains(&"--admin".to_string()));
+        assert_eq!(args.last().unwrap(), "/root");
+        // Only allowlisted variables are forwarded, and only when set.
+        for (key, _) in &env_pairs {
+            assert!(
+                ADMIN_PRESERVE_ENV.contains(&key.as_str()),
+                "unexpected env forwarded: {key}"
+            );
+        }
     }
 }

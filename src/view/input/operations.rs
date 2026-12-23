@@ -20,6 +20,31 @@ impl FilesWindow {
         self.show_snackbar(message.into(), None);
     }
 
+    /// Detached `pkexec` spawn of a new administrator Files instance at
+    /// `path` (a file opens its parent with the file selected). Polkit
+    /// asks once; the elevated child runs its own root window.
+    pub fn open_as_root_outcome(path: &Path) -> Outcome {
+        let (program, args, env) = ops::admin_launch_command(path);
+        Outcome::Spawn {
+            program,
+            args,
+            env,
+            label: "Open as administrator".into(),
+        }
+    }
+
+    pub fn open_as_root(&mut self, out: &mut Outcome) {
+        if self.admin {
+            return;
+        }
+        let target = self
+            .selected_paths()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| self.current_path());
+        *out = Self::open_as_root_outcome(&target);
+    }
+
     pub fn push_undo(&mut self, entry: UndoEntry) {
         self.undo_stack.push(entry);
         if self.undo_stack.len() > 64 {
@@ -530,6 +555,9 @@ impl FilesWindow {
         }
         let one = (selected.len() == 1).then(|| selected[0].clone());
         let folder = one.as_ref().is_some_and(|entry| entry.folder);
+        let has_media = selected
+            .iter()
+            .any(|entry| !entry.folder && ops::is_media_path(&entry.path));
         let mut items = vec![
             MenuItem::action("Open", "open_in_new", "Enter", MenuAction::Open),
         ];
@@ -539,6 +567,14 @@ impl FilesWindow {
                 "tab",
                 "",
                 MenuAction::OpenTab,
+            ));
+        }
+        if !self.admin && !self.chooser {
+            items.push(MenuItem::action(
+                "Open as root",
+                "shield_lock",
+                "",
+                MenuAction::OpenAsRoot,
             ));
         }
         items.push(MenuItem::sep());
@@ -556,6 +592,17 @@ impl FilesWindow {
         if one.is_some() {
             items.push(MenuItem::action("Rename…", "edit", "F2", MenuAction::Rename));
         }
+        items.push(MenuItem::action("Open in terminal", "terminal", "", MenuAction::OpenInTerminal));
+        items.push(MenuItem::action("Open in Zed", "code", "", MenuAction::OpenInZed));
+        if has_media {
+            items.push(MenuItem::action(
+                "Convert media",
+                "movie",
+                "",
+                MenuAction::ConvertMedia,
+            ));
+        }
+        items.push(MenuItem::sep());
         items.push(MenuItem::action(
             if selected.len() > 1 { "Copy paths" } else { "Copy path" },
             "content_copy",
@@ -655,6 +702,33 @@ impl FilesWindow {
         );
         items.push(MenuItem::sep());
         items.push(MenuItem::action(
+            "Open in terminal",
+            "terminal",
+            "",
+            MenuAction::OpenInTerminalHere,
+        ));
+        items.push(MenuItem::action(
+            "Open in Zed",
+            "code",
+            "",
+            MenuAction::OpenInZedHere,
+        ));
+        if !self.admin && !self.chooser {
+            items.push(MenuItem::action(
+                "Open as root",
+                "shield_lock",
+                "",
+                MenuAction::OpenAsRoot,
+            ));
+        }
+        items.push(MenuItem::action(
+            "Add to bookmarks",
+            "bookmark_add",
+            "Ctrl+D",
+            MenuAction::BookmarkCurrent,
+        ));
+        items.push(MenuItem::sep());
+        items.push(MenuItem::action(
             "Refresh",
             "refresh",
             "F5",
@@ -671,6 +745,119 @@ impl FilesWindow {
         self.open_menu(items, pos);
     }
 
+    pub fn header_more_menu(&mut self, pos: (f32, f32)) {
+        let has_selection = self.active_tab().is_some_and(|tab| !tab.selected.is_empty());
+        let has_entries = self.active_tab().is_some_and(|tab| !tab.shown.is_empty());
+        let has_media = self
+            .selected_entries()
+            .iter()
+            .any(|entry| !entry.folder && ops::is_media_path(&entry.path));
+        let mut items = vec![
+            MenuItem::action(
+                "New folder",
+                "create_new_folder",
+                "Ctrl+Shift+N",
+                MenuAction::NewFolder,
+            )
+            .disabled(self.chooser),
+            MenuItem::action("Paste", "content_paste", "Ctrl+V", MenuAction::Paste),
+            MenuItem::action("Select all", "select_all", "Ctrl+A", MenuAction::SelectAll)
+                .disabled(!has_entries),
+            MenuItem::sep(),
+            MenuItem::action(
+                "Show hidden files",
+                "visibility",
+                "Ctrl+H",
+                MenuAction::ToggleHidden,
+            )
+            .checked(self.prefs.hidden),
+            MenuItem::action(
+                "Show preview pane",
+                "preview",
+                "Alt+P",
+                MenuAction::TogglePreview,
+            )
+            .checked(self.prefs.preview),
+            MenuItem::action(
+                "Show sidebar",
+                "menu",
+                "Ctrl+B",
+                MenuAction::ToggleSidebar,
+            )
+            .checked(self.prefs.sidebar),
+            MenuItem::sep(),
+            MenuItem::action(
+                "Open in terminal",
+                "terminal",
+                "",
+                MenuAction::OpenInTerminalHere,
+            ),
+            MenuItem::action(
+                "Open in Zed",
+                "code",
+                "",
+                MenuAction::OpenInZedHere,
+            ),
+        ];
+        if !self.admin && !self.chooser {
+            items.push(MenuItem::action(
+                "Open as root",
+                "shield_lock",
+                "",
+                MenuAction::OpenAsRoot,
+            ));
+        }
+        if has_media {
+            items.push(MenuItem::action(
+                "Convert media",
+                "movie",
+                "",
+                MenuAction::ConvertMedia,
+            ));
+        }
+        items.push(MenuItem::action(
+            "Add to bookmarks",
+            "bookmark_add",
+            "Ctrl+D",
+            MenuAction::BookmarkCurrent,
+        ));
+        items.push(MenuItem::sep());
+        items.push(MenuItem::action(
+            "Refresh",
+            "refresh",
+            "F5",
+            MenuAction::Refresh,
+        ));
+        if has_selection {
+            items.push(
+                MenuItem::action("Move to Trash", "delete", "Delete", MenuAction::Trash).danger(),
+            );
+        }
+        items.push(MenuItem::action(
+            "Properties",
+            "info",
+            "Ctrl+I",
+            MenuAction::Properties,
+        ));
+        self.open_menu(items, pos);
+    }
+
+    pub fn menu_is_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn set_menu_popup_active(&mut self, active: bool) {
+        self.menu_popup_active = active;
+    }
+
+    /// Closes the menu (compositor dismissed the popup).
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+        self.popup_pressed = None;
+        self.hover = None;
+        self.dirty = true;
+    }
+
     pub fn open_menu(&mut self, items: Vec<MenuItem>, pos: (f32, f32)) {
         self.menu = Some(Menu {
             x: pos.0,
@@ -678,9 +865,203 @@ impl FilesWindow {
             items,
             focus: None,
         });
+        self.menu_alpha = 0.0;
+        self.menu_enter.open();
         self.hover = None;
         self.pressed = None;
+        self.popup_pressed = None;
+        self.sync_popup_menu();
         self.dirty = true;
+    }
+
+    /// Popup scale matching the window's paint scale (without the
+    /// narrow-window cap, which does not apply to a popup surface).
+    pub fn popup_scale(&self, look: &LookConfig) -> f32 {
+        (look.dp(100.) / 100.).clamp(0.7, 1.5)
+    }
+
+    pub fn popup_metrics(&self) -> glint::menu::MenuMetrics {
+        glint::menu::MenuMetrics {
+            pad: 6.0,
+            row_h: 36.0,
+            sep_h: 9.0,
+            heading_h: 26.0,
+            radius: 16.0,
+            icon_size: 18.0,
+            font_size: 14.0,
+            hint_size: 12.0,
+            min_w: 212.0,
+            max_w: 330.0,
+        }
+    }
+
+    /// libglint entries for the current menu (ids are row indices).
+    pub fn popup_entries(&self) -> Vec<glint::menu::MenuEntry> {
+        let Some(menu) = &self.menu else {
+            return Vec::new();
+        };
+        let mut entries = Vec::with_capacity(menu.items.len());
+        for (index, item) in menu.items.iter().enumerate() {
+            if item.sep {
+                entries.push(glint::menu::MenuEntry::separator());
+            } else {
+                entries.push(
+                    glint::menu::MenuEntry::item_icon(index.to_string(), &item.label, item.icon)
+                        .hint(item.hint)
+                        .checked(item.checked)
+                        .disabled(item.disabled || item.action.is_none())
+                        .danger(item.danger),
+                );
+            }
+        }
+        entries
+    }
+
+    /// (anchor, size) for creating the native popup surface, if a
+    /// menu is open.
+    pub fn popup_measure(&self, look: &LookConfig) -> Option<((f32, f32), (f32, f32))> {
+        let menu = self.menu.as_ref()?;
+        let entries = self.popup_entries();
+        let probe = glint::context_menu::ContextMenu::new(entries);
+        let (w, h) = probe.measure(self.popup_scale(look), &self.popup_metrics());
+        Some(((menu.x, menu.y), (w, h)))
+    }
+
+    fn sync_popup_menu(&mut self) {
+        let entries = self.popup_entries();
+        self.popup_menu = Some(glint::context_menu::ContextMenu::new(entries));
+    }
+
+    /// Entry index -> menu row index (entries insert separators).
+    fn popup_row_for_entry(&self, entry_index: usize) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        let mut entry = 0usize;
+        for (row, item) in menu.items.iter().enumerate() {
+            if item.sep {
+                entry += 1;
+                continue;
+            }
+            if entry == entry_index {
+                return Some(row);
+            }
+            entry += 1;
+        }
+        None
+    }
+
+    /// Menu row -> entry index.
+    fn popup_entry_for_row(&self, row_index: usize) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        let mut entry = 0usize;
+        for (row, item) in menu.items.iter().enumerate() {
+            if item.sep {
+                entry += 1;
+                continue;
+            }
+            if row == row_index {
+                return Some(entry);
+            }
+            entry += 1;
+        }
+        None
+    }
+
+    /// Paints the popup menu scene at its measured size (popup-surface
+    /// coordinates, origin top-left). Drives the enter tween.
+    pub fn popup_scene(
+        &mut self,
+        theme: &ThemePalette,
+        look: &LookConfig,
+        dt: f32,
+    ) -> Option<Scene> {
+        if self.menu.is_none() {
+            return None;
+        }
+        if self.popup_menu.is_none() {
+            self.sync_popup_menu();
+        }
+        let scale = self.popup_scale(look);
+        let metrics = self.popup_metrics();
+        // Focus/hover mirror the window menu state (keyboard nav in
+        // the main window drives `menu.focus`) — resolved before the
+        // popup borrow below.
+        let focus_entry = self
+            .menu
+            .as_ref()
+            .and_then(|m| m.focus)
+            .and_then(|row| self.popup_entry_for_row(row));
+        let hover_entry = match &self.hover {
+            Some(Hit::MenuRow(row)) => self.popup_entry_for_row(*row),
+            _ => focus_entry,
+        };
+        let popup = self.popup_menu.as_mut()?;
+        popup.set_reduced_motion(self.reduced_motion);
+        if !popup.is_open() {
+            let (w, h) = popup.measure(scale, &metrics);
+            popup.open_at((0.0, 0.0), Rect::new(0.0, 0.0, w, h), scale, &metrics);
+        }
+        popup.advance(motion_dt(dt, self.motion_scale, self.reduced_motion));
+        if let Some(entry) = hover_entry.or(focus_entry) {
+            popup.set_focus(entry);
+        }
+        let mut scene = Scene::new([0.0; 4]);
+        let glass = look.files_background_alpha().clamp(0.72, 0.96);
+        popup.paint(&mut scene, scale, &metrics, theme, glass);
+        Some(scene)
+    }
+
+    /// True while the popup enter tween is still running.
+    pub fn popup_animating(&self) -> bool {
+        self.popup_menu.as_ref().is_some_and(|m| m.is_animating())
+    }
+
+    /// Pointer input on the native popup surface (popup coordinates).
+    pub fn handle_popup_pointer(
+        &mut self,
+        kind: &PointerEventKind,
+        pos: (f64, f64),
+        out: &mut Outcome,
+    ) {
+        let scale = self.layout_scale.max(0.01);
+        let metrics = self.popup_metrics();
+        let row = self.popup_menu.as_ref().and_then(|popup| {
+            popup
+                .hit_at(pos.0 as f32, pos.1 as f32, scale, &metrics)
+                .and_then(|entry| self.popup_row_for_entry(entry))
+        });
+        match kind {
+            PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
+                self.hover = row.map(Hit::MenuRow);
+                if let Some(row) = row {
+                    if let Some(menu) = &mut self.menu {
+                        menu.focus = Some(row);
+                    }
+                }
+                self.dirty = true;
+            }
+            PointerEventKind::Press { button, .. } if *button == BTN_LEFT => {
+                self.popup_pressed = row;
+            }
+            PointerEventKind::Release { button, .. } if *button == BTN_LEFT => {
+                if row.is_some() && row == self.popup_pressed {
+                    if let Some(menu) = self.menu.as_ref() {
+                        if let Some(item) = menu.items.get(row.unwrap()) {
+                            if let Some(action) = item.action {
+                                if !item.disabled {
+                                    self.run_menu_action(action, out);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.popup_pressed = None;
+            }
+            PointerEventKind::Leave { .. } => {
+                self.hover = None;
+                self.dirty = true;
+            }
+            _ => {}
+        }
     }
 
     pub fn sort_menu(&mut self, pos: (f32, f32)) {
@@ -723,6 +1104,7 @@ impl FilesWindow {
                     self.new_tab(entry.path, true);
                 }
             }
+            MenuAction::OpenAsRoot => self.open_as_root(out),
             MenuAction::Cut => self.copy_selection(true),
             MenuAction::Copy => self.copy_selection(false),
             MenuAction::PasteInto => {
@@ -744,6 +1126,89 @@ impl FilesWindow {
                 let _ = self.write_clipboard_text(&text);
                 self.show_snackbar("Copied path".into(), None);
             }
+            MenuAction::OpenInTerminal => {
+                let target = self
+                    .selected_paths()
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.current_path());
+                match ops::resolve_terminal_command(&target) {
+                    Ok((program, args)) => {
+                        *out = Outcome::Spawn {
+                            program,
+                            args,
+                            env: Vec::new(),
+                            label: "Open in terminal".into(),
+                        };
+                    }
+                    Err(err) => self.show_error(err),
+                }
+            }
+            MenuAction::OpenInTerminalHere => {
+                let target = self.current_path();
+                match ops::resolve_terminal_command(&target) {
+                    Ok((program, args)) => {
+                        *out = Outcome::Spawn {
+                            program,
+                            args,
+                            env: Vec::new(),
+                            label: "Open in terminal".into(),
+                        };
+                    }
+                    Err(err) => self.show_error(err),
+                }
+            }
+            MenuAction::OpenInZed => {
+                let paths = {
+                    let sel = self.selected_paths();
+                    if sel.is_empty() {
+                        vec![self.current_path()]
+                    } else {
+                        sel
+                    }
+                };
+                match ops::resolve_zed_command(&paths) {
+                    Ok((program, args)) => {
+                        *out = Outcome::Spawn {
+                            program,
+                            args,
+                            env: Vec::new(),
+                            label: "Open in Zed".into(),
+                        };
+                    }
+                    Err(err) => self.show_error(err),
+                }
+            }
+            MenuAction::OpenInZedHere => {
+                let paths = vec![self.current_path()];
+                match ops::resolve_zed_command(&paths) {
+                    Ok((program, args)) => {
+                        *out = Outcome::Spawn {
+                            program,
+                            args,
+                            env: Vec::new(),
+                            label: "Open in Zed".into(),
+                        };
+                    }
+                    Err(err) => self.show_error(err),
+                }
+            }
+            MenuAction::ConvertMedia => {
+                let dir = self.current_path();
+                let paths = self.selected_paths();
+                match ops::resolve_convert_media_command(&dir, &paths) {
+                    Ok((program, args, env)) => {
+                        *out = Outcome::Spawn {
+                            program,
+                            args,
+                            env,
+                            label: "Convert media".into(),
+                        };
+                    }
+                    Err(err) => self.show_error(err),
+                }
+            }
+            MenuAction::BookmarkCurrent => self.add_bookmark_current(),
             MenuAction::Properties => self.open_properties(),
             MenuAction::Trash => self.trash_selection(),
             MenuAction::NewFolder => self.new_folder(),

@@ -23,8 +23,9 @@ use smithay_client_toolkit::{
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
         Capability, SeatHandler, SeatState,
     },
-    shell::{xdg::{window::{Window, WindowConfigure, WindowDecorations, WindowHandler}, XdgShell}, WaylandSurface},
+    shell::{xdg::{popup::{Popup, PopupConfigure, PopupHandler}, window::{Window, WindowConfigure, WindowDecorations, WindowHandler}, XdgPositioner, XdgShell, XdgSurface as _}, WaylandSurface},
 };
+use wayland_protocols::xdg::shell::client::xdg_positioner;
 use std::{
     error::Error, fs, path::{Path, PathBuf}, process::{Child, Command as ProcessCommand, ExitCode, Stdio},
     ptr::NonNull, sync::mpsc::{self, Receiver, TryRecvError}, thread, time::{Duration, Instant},
@@ -45,19 +46,31 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut chooser_mode = false;
+    let mut admin_mode = false;
     let mut folder_arg: Option<std::ffi::OsString> = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            println!("usage: bwliss-files [--chooser] [directory]");
+            println!("usage: bwliss-files [--chooser] [--admin|--root] [directory]");
             return Ok(());
         }
         if arg == "--version" || arg == "-V" {
             println!("bwliss-files {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        if arg == "--admin-list" {
+            let Some(path) = args.next() else {
+                return Err("--admin-list requires a directory path".into());
+            };
+            ops::run_admin_list_cli(Path::new(&path))?;
+            return Ok(());
+        }
         if arg == "--chooser" {
             chooser_mode = true;
+            continue;
+        }
+        if arg == "--admin" || arg == "--root" {
+            admin_mode = true;
             continue;
         }
         if let Some(text) = arg.to_str() {
@@ -77,11 +90,34 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         folder_arg = Some(arg);
     }
+    // Administrator mode: `--admin` from a normal process re-executes this
+    // binary through pkexec (polkit prompt only, no terminal password);
+    // the elevated child — or any process already running as root — opens
+    // its own window instead of joining the user's singleton instance.
+    let admin_mode = admin_mode || ops::is_root_process();
     let folder = match folder_arg {
-        Some(arg) => Some(fs::canonicalize(arg)?),
+        Some(arg) => {
+            let path = PathBuf::from(&arg);
+            Some(fs::canonicalize(&path).unwrap_or_else(|_| {
+                // An inaccessible target (e.g. under /root) cannot be
+                // canonicalized as the invoking user; absolutize it and
+                // let the elevated child resolve it.
+                if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir()
+                        .unwrap_or_else(|_| PathBuf::from("/"))
+                        .join(path)
+                }
+            }))
+        }
         None => None,
     };
-    let ipc = if chooser_mode {
+    if admin_mode && !ops::is_root_process() {
+        ops::run_admin_reexec(folder.as_deref())?;
+        return Ok(());
+    }
+    let ipc = if chooser_mode || admin_mode {
         None
     } else {
         match Server::bind_files() {
@@ -107,13 +143,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let activation = ActivationState::bind(&globals, &qh).ok();
     let look = load_look();
     let mut app = App {
-        files: None, conn: conn.clone(), qh, compositor_state, xdg_shell, seat_state,
+        files: None, menu_popup: None, conn: conn.clone(), qh, compositor_state, xdg_shell, seat_state,
         output, registry, activation, keyboard: None, pointer: None,
-        renderer: Renderer::new()?, theme: ThemePalette::load(), look, initial_folder: folder,
+        renderer: Renderer::new()?, theme: ThemePalette::load(), corner_target: look.corner_scale,
+        corner_reset_dt: false,
+        reduced_motion: glint::motion::reduced_motion_requested(), look, initial_folder: folder,
         launched_children: Vec::new(), modifiers: Modifiers::default(),
-        chooser_mode, chooser_result: None, animating: true,
+        chooser_mode, admin: admin_mode, chooser_result: None, animating: true,
     };
     app.renderer.set_font_family(&app.look.font_family);
+    app.renderer.set_mono_family(&app.look.mono_font);
     app.renderer.set_type_scale(app.look.type_scale);
     app.open_files()?;
     let mut event_loop = EventLoop::try_new()?;
@@ -124,7 +163,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let frame_interval = Duration::from_millis(16);
     while app.files.is_some() {
         let now = Instant::now();
-        let wait = if app.animating {
+        // A dirty window means input just started a transition while the
+        // loop was idle; schedule the next frame instead of waiting the
+        // full 50 ms idle sleep, so click-triggered animations start on
+        // the next frame rather than with stale elapsed time.
+        let active = app.animating || app.files.as_ref().is_some_and(|f| f.dirty);
+        let wait = if active {
             next_frame
                 .saturating_duration_since(now)
                 .max(Duration::from_millis(1))
@@ -148,10 +192,24 @@ fn run() -> Result<(), Box<dyn Error>> {
             checked = Instant::now();
             let theme = app.theme.refresh();
             let prefs_disk = Preferences::load().unwrap_or_default();
-            let look = LookConfig::load_with_extra(&prefs_disk.extra);
-            if theme != app.theme || look != app.look {
+            let mut look = LookConfig::load_with_extra(&prefs_disk.extra);
+            // Corner changes animate in files_tick (item 8), so compare
+            // with the corner masked out: a corner-only change neither
+            // resets the look nor forces a repaint here.
+            let next_corner_target = look.corner_scale;
+            if next_corner_target != app.corner_target {
+                if app.look.corner_scale == app.corner_target {
+                    app.corner_reset_dt = true;
+                }
+                app.corner_target = next_corner_target;
+            }
+            if theme != app.theme || !same_except_corner(&look, &app.look) {
+                // Keep the in-flight animated corner; only the
+                // preference target moves.
+                look.corner_scale = app.look.corner_scale;
                 app.theme = theme;
                 app.renderer.set_font_family(&look.font_family);
+                app.renderer.set_mono_family(&look.mono_font);
                 app.renderer.set_type_scale(look.type_scale);
                 app.look = look;
                 if let Some(f) = &mut app.files { f.dirty = true; }
@@ -182,8 +240,31 @@ fn load_look() -> LookConfig {
     LookConfig::load_with_extra(&prefs.extra)
 }
 
+/// Look equality with `corner_scale` masked out, for the 350ms poll:
+/// corner changes are animated toward `corner_target` in `files_tick`
+/// instead of applying (and repainting) instantly.
+fn same_except_corner(a: &LookConfig, b: &LookConfig) -> bool {
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.corner_scale = 0.0;
+    b.corner_scale = 0.0;
+    a == b
+}
+
+/// A native `xdg_popup` surface hosting the Files context menu.
+struct PopupSurface {
+    popup: Popup,
+    target: Option<SurfaceTarget>,
+    configured: bool,
+    done: bool,
+    dirty: bool,
+    logical_w: u32,
+    logical_h: u32,
+}
+
 struct App {
     files: Option<FilesWindow>,
+    menu_popup: Option<PopupSurface>,
     conn: Connection,
     qh: QueueHandle<Self>,
     compositor_state: CompositorState,
@@ -196,16 +277,170 @@ struct App {
     pointer: Option<wl_pointer::WlPointer>,
     renderer: Renderer,
     theme: ThemePalette,
+    /// Preference corner scale; `look.corner_scale` animates toward it.
+    corner_target: f32,
+    /// Set when a settled corner animation is retargeted, so the first
+    /// step does not consume time from before the poll observed it.
+    corner_reset_dt: bool,
+    /// `BWLISS_REDUCED_MOTION`, cached once at startup.
+    reduced_motion: bool,
     look: LookConfig,
     initial_folder: Option<PathBuf>,
     launched_children: Vec<Child>,
     modifiers: Modifiers,
     chooser_mode: bool,
+    /// Administrator instance (effective uid 0): own window, no IPC
+    /// singleton join, root signalling in title and chrome.
+    admin: bool,
     chooser_result: Option<PathBuf>,
     animating: bool,
 }
 
 impl App {
+    /// Thirteen lines of lifecycle glue: keep a native popup surface
+    /// in step with `files.menu` — created (cursor-anchored, flipped
+    /// by the compositor) when a menu opens, destroyed when it
+    /// closes or the compositor dismisses it.
+    fn sync_menu_popup(&mut self) {
+        if self.menu_popup.as_ref().is_some_and(|p| p.done) {
+            self.menu_popup = None;
+            if let Some(f) = &mut self.files {
+                f.close_menu();
+                f.set_menu_popup_active(false);
+            }
+            return;
+        }
+        let want = self.files.as_ref().is_some_and(|f| f.menu_is_open());
+        if !want {
+            if self.menu_popup.take().is_some() {
+                if let Some(f) = &mut self.files {
+                    f.set_menu_popup_active(false);
+                }
+            }
+            return;
+        }
+        if self.menu_popup.is_some() {
+            return;
+        }
+        self.create_menu_popup();
+    }
+
+    fn create_menu_popup(&mut self) {
+        let Some(files) = self.files.as_ref() else { return };
+        let Some(((ax, ay), (mw, mh))) = files.popup_measure(&self.look) else {
+            return;
+        };
+        let parent = files.window.xdg_surface().clone();
+        let positioner = match XdgPositioner::new(&self.xdg_shell) {
+            Ok(positioner) => positioner,
+            Err(err) => {
+                eprintln!("Files: popup positioner: {err}");
+                return;
+            }
+        };
+        let (mw_i, mh_i) = (mw.round().max(1.0) as i32, mh.round().max(1.0) as i32);
+        positioner.set_size(mw_i, mh_i);
+        positioner.set_anchor_rect(ax.round() as i32, ay.round() as i32, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        positioner.set_constraint_adjustment(
+            xdg_positioner::ConstraintAdjustment::SlideX
+                | xdg_positioner::ConstraintAdjustment::SlideY
+                | xdg_positioner::ConstraintAdjustment::FlipX
+                | xdg_positioner::ConstraintAdjustment::FlipY,
+        );
+        match Popup::new(
+            &parent,
+            &positioner,
+            &self.qh,
+            &self.compositor_state,
+            &self.xdg_shell,
+        ) {
+            Ok(popup) => {
+                self.menu_popup = Some(PopupSurface {
+                    popup,
+                    target: None,
+                    configured: false,
+                    done: false,
+                    dirty: true,
+                    logical_w: mw_i as u32,
+                    logical_h: mh_i as u32,
+                });
+                if let Some(f) = &mut self.files {
+                    f.set_menu_popup_active(true);
+                }
+            }
+            Err(err) => {
+                eprintln!("Files: popup create failed ({err}); using in-window menu");
+            }
+        }
+    }
+
+    /// Renders the popup surface; returns true while it wants frames.
+    fn render_menu_popup(&mut self, dt: f32) -> bool {
+        self.sync_menu_popup();
+        let Some(mut popup) = self.menu_popup.take() else {
+            return false;
+        };
+        if !popup.configured {
+            self.menu_popup = Some(popup);
+            return false;
+        }
+        let Some(mut files) = self.files.take() else {
+            self.menu_popup = Some(popup);
+            return false;
+        };
+        let theme = self.theme.with_accent_punch(self.look.accent_punch);
+        let scene = files.popup_scene(&theme, &self.look, dt);
+        let animating = files.popup_animating();
+        self.files = Some(files);
+        let Some(scene) = scene else {
+            self.menu_popup = Some(popup);
+            return animating;
+        };
+        if popup.target.is_none() {
+            let scale = self
+                .files
+                .as_ref()
+                .map_or(1.0, |f| f.target.scale.max(1.0));
+            let (display, handle) = raw_handles(&self.conn, popup.popup.wl_surface());
+            match self.renderer.create_surface(display, handle) {
+                Ok(surface) => {
+                    let _ = self.renderer.ensure_adapter_for_surface(&surface);
+                    match self.renderer.create_target(
+                        surface,
+                        true,
+                        popup.logical_w,
+                        popup.logical_h,
+                        scale,
+                    ) {
+                        Ok(target) => popup.target = Some(target),
+                        Err(err) => eprintln!("Files: popup target: {err}"),
+                    }
+                }
+                Err(err) => eprintln!("Files: popup surface: {err}"),
+            }
+        }
+        let mut want_more = animating;
+        if let Some(target) = &mut popup.target {
+            if target.logical_w != popup.logical_w || target.logical_h != popup.logical_h {
+                target.resize(
+                    self.renderer.device(),
+                    popup.logical_w,
+                    popup.logical_h,
+                    target.scale,
+                );
+            }
+            match self.renderer.render(target, &scene) {
+                Ok(RenderOutcome::Presented) => {}
+                Ok(RenderOutcome::Deferred) => want_more = true,
+                Err(err) => eprintln!("Files: popup render: {err}"),
+            }
+        }
+        self.menu_popup = Some(popup);
+        want_more
+    }
+
     fn focus(&self) {
         if let (Some(activation), Some(files)) = (&self.activation, &self.files) {
             activation.request_token(&self.qh, RequestData {
@@ -306,10 +541,46 @@ impl KeyboardHandler for App {
     }
 }
 
+impl PopupHandler for App {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        config: PopupConfigure,
+    ) {
+        // SCTK's popup dispatch already acks this serial; acking again is a
+        // fatal wrong-configure-serial protocol error.
+        if let Some(surface) = &mut self.menu_popup {
+            if &surface.popup != popup {
+                return;
+            }
+            if config.width > 0 && config.height > 0 {
+                surface.logical_w = config.width as u32;
+                surface.logical_h = config.height as u32;
+            }
+            surface.configured = true;
+            surface.dirty = true;
+        }
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup) {
+        if let Some(surface) = &mut self.menu_popup {
+            surface.done = true;
+        }
+    }
+}
+
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for event in events {
-            if self.files.as_ref().is_some_and(|f| f.window.wl_surface() == &event.surface) {
+            if self
+                .menu_popup
+                .as_ref()
+                .is_some_and(|p| p.popup.wl_surface() == &event.surface)
+            {
+                self.files_popup_pointer(&event.kind, event.position);
+            } else if self.files.as_ref().is_some_and(|f| f.window.wl_surface() == &event.surface) {
                 self.files_pointer(&event.kind, event.position, self.modifiers);
             }
         }

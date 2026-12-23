@@ -4,6 +4,7 @@
 use super::*;
 use crate::App;
 
+#[allow(dead_code)]
 pub fn theme_primary(theme: &ThemePalette) -> [f32; 4] {
     [
         theme.primary[0] as f32 / 255.,
@@ -26,7 +27,17 @@ impl App {
         if self.files.is_some() {
             return Ok(());
         }
-        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unset")?);
+        // In an administrator instance HOME is /root (pkexec resets it);
+        // the invoking user's home rides along so places, bookmarks and
+        // titles still point at the real home. Falls back to HOME.
+        let home_var = if self.admin {
+            std::env::var_os("BWLISS_FILES_USER_HOME")
+                .filter(|v| Path::new(v).is_absolute())
+                .or_else(|| std::env::var_os("HOME"))
+        } else {
+            std::env::var_os("HOME")
+        };
+        let home = PathBuf::from(home_var.ok_or("HOME is unset")?);
         if !home.is_absolute() {
             return Err("HOME must be absolute".into());
         }
@@ -70,6 +81,8 @@ impl App {
             .create_window(wl, WindowDecorations::ServerDefault, &self.qh);
         window.set_title(if self.chooser_mode {
             "Choose a file"
+        } else if self.admin {
+            "Files (Administrator)"
         } else {
             "Files"
         });
@@ -99,7 +112,7 @@ impl App {
             bookmarks,
             mounts,
             network,
-            sections_open: [true, true, true, true],
+            sections_open: [FoldTween::new(true); 4],
             sidebar_scroll: 0.0,
             sidebar_scroll_target: 0.0,
             tabs: vec![Tab::new(initial)],
@@ -127,10 +140,31 @@ impl App {
             hover_anim: HashMap::new(),
             press_anim: HashMap::new(),
             select_anim: HashMap::new(),
+            tab_anims: HashMap::new(),
+            closing_tabs: Vec::new(),
             tab_pill: zero_rect(),
             tab_pill_target: None,
             tab_pill_init: false,
+            sidebar_pill_top: 0.0,
+            sidebar_pill_bottom: 0.0,
+            sidebar_pill_alpha: 0.0,
+            sidebar_pill_target: None,
+            sidebar_pill_init: false,
+            loading_phase: 0.0,
+            caret_elapsed: 0.0,
+            tooltip_hit: None,
+            tooltip_delay: 0.0,
+            tooltip_alpha: 0.0,
+            scrollbar_drag: None,
+            path_scroll: 0.0,
+            path_scroll_follow_end: true,
+            path_scroll_drag: None,
             modal_alpha: 0.0,
+            menu_alpha: 0.0,
+            menu_enter: MenuEnterTween::new(),
+            popup_menu: None,
+            popup_pressed: None,
+            menu_popup_active: false,
             snack: None,
             undo_stack: Vec::new(),
             clipboard: None,
@@ -139,12 +173,15 @@ impl App {
             menu: None,
             preview: PreviewState::default(),
             chooser: self.chooser_mode,
+            admin: self.admin,
             layout_init: false,
             regions: Vec::new(),
             layout: LayoutInfo::default(),
             visible_items: Vec::new(),
             max_scroll: 0.0,
             last_sidebar_refresh: Instant::now(),
+            motion_scale: self.look.motion_scale,
+            reduced_motion: self.reduced_motion,
         };
         if let Some(tab) = files.tabs.first_mut() {
             tab.pending_select = pending_select;
@@ -155,15 +192,50 @@ impl App {
     }
 
     pub fn files_tick(&mut self, dt: f32) -> bool {
-        let Some(f) = &mut self.files else {
-            return false;
+        // Animate cornerScale toward the preference target (item 8):
+        // paint paths read look.corner_scale, so stepping it here morphs
+        // every radius. The stored theme stays unpunched and the accent
+        // punch is applied fresh each frame (as the shell does), so a
+        // live punch change applies on the next frame after the 350ms
+        // poll without compounding.
+        let corner_prev = self.look.corner_scale;
+        let corner_dt = if self.corner_reset_dt {
+            self.corner_reset_dt = false;
+            0.0
+        } else {
+            dt
         };
-        let animating = f.tick(dt, &self.look);
+        self.look.corner_scale = step_corner_scale(
+            corner_prev,
+            self.corner_target,
+            corner_dt,
+            self.look.motion_scale,
+            self.reduced_motion,
+        );
+        let corner_animating = self.look.corner_scale != self.corner_target;
+        // Native popup surface lifecycle + render (its own tween
+        // drives frames independently of the window's dirty flag).
+        let popup_animating = self.render_menu_popup(dt);
+        let Some(f) = &mut self.files else {
+            return corner_animating || popup_animating;
+        };
+        if self.look.corner_scale != corner_prev {
+            f.dirty = true;
+        }
+        let mut animating = f.tick(dt, &self.look);
+        animating |= corner_animating;
+        animating |= popup_animating;
         if !f.configured || !f.dirty {
             return animating;
         }
-        let scene = f.scene(&self.theme, &self.look);
-        let outcome = self.renderer.render(&mut f.target, &scene);
+        let theme = self.theme.with_accent_punch(self.look.accent_punch);
+        let (base, overlay) = f.scenes(&theme, &self.look);
+        let outcome = if let Some(overlay) = &overlay {
+            self.renderer
+                .render_layers(&mut f.target, &[&base, overlay])
+        } else {
+            self.renderer.render(&mut f.target, &base)
+        };
         match outcome {
             Ok(RenderOutcome::Presented) => {
                 f.dirty = false;
@@ -207,12 +279,34 @@ impl App {
                 }
                 self.files = Some(files);
             }
+            Outcome::Spawn {
+                program,
+                args,
+                env,
+                label,
+            } => {
+                let mut cmd = ProcessCommand::new(&program);
+                cmd.args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                for (key, value) in env {
+                    cmd.env(key, value);
+                }
+                match cmd.spawn() {
+                    Ok(child) => self.launched_children.push(child),
+                    Err(err) => files.show_error(format!("{label}: {err}")),
+                }
+                self.files = Some(files);
+            }
             Outcome::Close => {
                 self.files = None;
+                self.menu_popup = None;
             }
             Outcome::Choose(path) => {
                 self.chooser_result = Some(path);
                 self.files = None;
+                self.menu_popup = None;
             }
         }
     }
@@ -229,6 +323,20 @@ impl App {
         let mut outcome = Outcome::None;
         files.handle_pointer(kind, pos, modifiers, &mut outcome);
         self.apply_outcome(files, outcome);
+    }
+
+    pub fn files_popup_pointer(
+        &mut self,
+        kind: &PointerEventKind,
+        pos: (f64, f64),
+    ) {
+        let Some(mut files) = self.files.take() else {
+            return;
+        };
+        let mut outcome = Outcome::None;
+        files.handle_popup_pointer(kind, pos, &mut outcome);
+        self.apply_outcome(files, outcome);
+        self.sync_menu_popup();
     }
 
     pub fn files_key(&mut self, event: &KeyEvent, modifiers: Modifiers) {

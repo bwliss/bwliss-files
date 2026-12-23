@@ -201,14 +201,63 @@ impl FilesWindow {
 
     pub fn tick(&mut self, dt: f32, look: &LookConfig) -> bool {
         let mut animating = false;
+        // Motion scale (item 3): every approach-driven rate below runs
+        // on dt_m = dt / motion_scale (identity at scale 1.0), snapping
+        // to target under reduced motion or a near-zero scale. Unscaled
+        // by design: spinner period, caret blink, tooltip delay and
+        // snack lifetime keep raw dt / wall-clock time.
+        self.motion_scale = look.motion_scale;
+        let snap_motion = motion_snap(look.motion_scale, self.reduced_motion);
+        let dt_m = motion_dt(dt, look.motion_scale, self.reduced_motion);
         // Poll directory readers for all tabs.
         let prefs = self.prefs.clone();
+        let mut any_loading = false;
         for index in 0..self.tabs.len() {
             if poll_tab(&mut self.tabs[index], &prefs) {
                 self.dirty = true;
                 if index == self.active {
                     animating = true;
                 }
+            }
+            if index == self.active && self.tabs[index].pending.is_some() {
+                any_loading = true;
+            }
+        }
+        if any_loading {
+            self.loading_phase += dt / 0.65;
+            self.dirty = true;
+            animating = true;
+        }
+        // Caret blink timer for active text fields.
+        if self.bar_edit.is_some() || self.rename.is_some() {
+            let prev = widgets::caret_blink_visible(self.caret_elapsed);
+            self.caret_elapsed += dt;
+            if widgets::caret_blink_visible(self.caret_elapsed) != prev {
+                self.dirty = true;
+            }
+            animating = true;
+        } else {
+            self.caret_elapsed = 0.0;
+        }
+        // Active tab directional slide and fade transition.
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            let next_push = approach(tab.view_push, 0.0, dt_m, 18.0);
+            if (next_push - tab.view_push).abs() > 0.05 {
+                tab.view_push = next_push;
+                self.dirty = true;
+                animating = true;
+            } else if tab.view_push != 0.0 {
+                tab.view_push = 0.0;
+                self.dirty = true;
+            }
+            let next_fade = approach(tab.view_fade, 1.0, dt_m, 15.0);
+            if (next_fade - tab.view_fade).abs() > 0.004 {
+                tab.view_fade = next_fade;
+                self.dirty = true;
+                animating = true;
+            } else if tab.view_fade != 1.0 {
+                tab.view_fade = 1.0;
+                self.dirty = true;
             }
         }
         // Layout target animation for sidebar/preview.
@@ -244,7 +293,7 @@ impl FilesWindow {
             self.preview_w = preview_target;
             self.dirty = true;
         }
-        let next_dock = approach(self.dock_w, dock_target, dt, 18.0);
+        let next_dock = approach(self.dock_w, dock_target, dt_m, 18.0);
         if (next_dock - self.dock_w).abs() > 0.01 {
             self.dock_w = next_dock;
             self.dirty = true;
@@ -252,7 +301,7 @@ impl FilesWindow {
         } else {
             self.dock_w = dock_target;
         }
-        let next_preview = approach(self.preview_w, preview_target, dt, 18.0);
+        let next_preview = approach(self.preview_w, preview_target, dt_m, 18.0);
         if (next_preview - self.preview_w).abs() > 0.01 {
             self.preview_w = next_preview;
             self.dirty = true;
@@ -266,23 +315,38 @@ impl FilesWindow {
         let mut scroll_animating = false;
         if let Some(tab) = self.active_tab_mut() {
             if let Some(anim) = &mut tab.scroll_anim {
-                anim.elapsed += dt;
-                let t = (anim.elapsed / anim.duration.max(0.001)).clamp(0.0, 1.0);
-                let value = anim.from + (anim.to - anim.from) * ease_out_cubic(t);
-                tab.scroll_y = value.clamp(0.0, max_scroll);
-                tab.scroll_target = anim.to.clamp(0.0, max_scroll);
-                if t >= 1.0 {
-                    tab.scroll_y = anim.to.clamp(0.0, max_scroll);
-                    tab.scroll_target = tab.scroll_y;
+                if snap_motion {
+                    let to = anim.to.clamp(0.0, max_scroll);
+                    tab.scroll_y = to;
+                    tab.scroll_target = to;
                     tab.scroll_anim = None;
+                } else {
+                    // Duration was scaled by motion_scale at creation;
+                    // elapsed advances in real time.
+                    anim.elapsed += dt;
+                    let t = (anim.elapsed / anim.duration.max(0.001)).clamp(0.0, 1.0);
+                    let value = anim.from + (anim.to - anim.from) * ease_out_cubic(t);
+                    tab.scroll_y = value.clamp(0.0, max_scroll);
+                    tab.scroll_target = anim.to.clamp(0.0, max_scroll);
+                    if t >= 1.0 {
+                        tab.scroll_y = anim.to.clamp(0.0, max_scroll);
+                        tab.scroll_target = tab.scroll_y;
+                        tab.scroll_anim = None;
+                    }
                 }
+                scroll_dirty = true;
+                scroll_animating = true;
+            } else if tab.coasting && snap_motion {
+                tab.scroll_y = tab.scroll_target.clamp(0.0, max_scroll);
+                tab.pad_velocity = 0.0;
+                tab.coasting = false;
                 scroll_dirty = true;
                 scroll_animating = true;
             } else if tab.coasting {
                 let velocity = tab.pad_velocity;
                 tab.scroll_y = (tab.scroll_y + velocity * dt).clamp(0.0, max_scroll);
                 tab.scroll_target = tab.scroll_y;
-                tab.pad_velocity *= (-dt * 7.0).exp();
+                tab.pad_velocity *= (-dt_m * 7.0).exp();
                 if tab.scroll_y <= 0.0
                     || tab.scroll_y >= max_scroll
                     || tab.pad_velocity.abs() < 8.0
@@ -293,7 +357,7 @@ impl FilesWindow {
                 scroll_dirty = true;
                 scroll_animating = true;
             } else if (tab.scroll_y - tab.scroll_target).abs() > 0.5 {
-                tab.scroll_y = approach(tab.scroll_y, tab.scroll_target.clamp(0.0, max_scroll), dt, 16.0);
+                tab.scroll_y = approach(tab.scroll_y, tab.scroll_target.clamp(0.0, max_scroll), dt_m, 16.0);
                 scroll_dirty = true;
                 scroll_animating = true;
             } else if tab.scroll_y > max_scroll {
@@ -311,12 +375,22 @@ impl FilesWindow {
         if scroll_animating {
             animating = true;
         }
+        let path_max = self.layout.path_max_scroll.max(0.0);
+        if self.path_scroll_follow_end {
+            if (self.path_scroll - path_max).abs() > 0.01 {
+                self.path_scroll = path_max;
+                self.dirty = true;
+            }
+        } else if self.path_scroll > path_max {
+            self.path_scroll = path_max;
+            self.dirty = true;
+        }
         // Sidebar scroll.
         self.sidebar_scroll_target = self
             .sidebar_scroll_target
             .clamp(0.0, (self.layout.sidebar_content_h - self.layout.sidebar.h).max(0.0));
         if (self.sidebar_scroll_target - self.sidebar_scroll).abs() > 0.1 {
-            self.sidebar_scroll = approach(self.sidebar_scroll, self.sidebar_scroll_target, dt, 18.0);
+            self.sidebar_scroll = approach(self.sidebar_scroll, self.sidebar_scroll_target, dt_m, 18.0);
             if (self.sidebar_scroll_target - self.sidebar_scroll).abs() <= 0.1 {
                 self.sidebar_scroll = self.sidebar_scroll_target;
             }
@@ -326,51 +400,206 @@ impl FilesWindow {
         // Hover / press / selection transitions.
         let hover = self.hover.clone();
         let pressed = self.pressed.clone();
-        let mut changed = retarget_hit_anim(&mut self.hover_anim, hover.as_ref(), dt, 20.0);
-        changed |= retarget_hit_anim(&mut self.press_anim, pressed.as_ref(), dt, 26.0);
+        let mut changed = retarget_hit_anim(&mut self.hover_anim, hover.as_ref(), dt_m, 20.0);
+        changed |= retarget_hit_anim(&mut self.press_anim, pressed.as_ref(), dt_m, 26.0);
         let select_targets = self.selection_anim_targets();
-        changed |= retarget_path_anim(&mut self.select_anim, &select_targets, dt, 17.0);
+        changed |= retarget_path_anim(&mut self.select_anim, &select_targets, dt_m, 17.0);
         if changed {
             self.dirty = true;
             animating = true;
         }
-        // Tab pill glide.
+        // Tab chip open/close/reorder animations.
+        let mut live_ids = BTreeSet::new();
+        for tab in &self.tabs {
+            live_ids.insert(tab.id);
+            let entry = self.tab_anims.entry(tab.id).or_default();
+            let next_enter = approach(entry.enter, 1.0, dt_m, 18.0);
+            if (next_enter - entry.enter).abs() > 0.003 {
+                entry.enter = next_enter;
+                self.dirty = true;
+                animating = true;
+            } else {
+                entry.enter = 1.0;
+            }
+        }
+        self.tab_anims.retain(|id, _| live_ids.contains(id));
+        for closing in &mut self.closing_tabs {
+            let next_keep = approach(closing.keep, 0.0, dt_m, 20.0);
+            if (next_keep - closing.keep).abs() > 0.003 {
+                closing.keep = next_keep;
+                self.dirty = true;
+                animating = true;
+            } else {
+                closing.keep = 0.0;
+            }
+        }
+        self.closing_tabs.retain(|c| c.keep > 0.03);
+        // Tab pill elastic lead-trail glide.
         if let Some(target) = self.tab_pill_target {
             if !self.tab_pill_init {
                 self.tab_pill = target;
                 self.tab_pill_init = true;
                 self.dirty = true;
             } else {
-                let next = Rect {
-                    x: approach(self.tab_pill.x, target.x, dt, 22.0),
-                    y: approach(self.tab_pill.y, target.y, dt, 22.0),
-                    w: approach(self.tab_pill.w, target.w, dt, 22.0),
-                    h: approach(self.tab_pill.h, target.h, dt, 22.0),
-                };
-                let moving = (next.x - target.x).abs() > 0.1
-                    || (next.y - target.y).abs() > 0.1
-                    || (next.w - target.w).abs() > 0.1
-                    || (next.h - target.h).abs() > 0.1;
+                let moving_right = target.x > self.tab_pill.x;
+                let left_rate = if moving_right { 12.5 } else { 26.0 };
+                let right_rate = if moving_right { 26.0 } else { 12.5 };
+                let cur_left = self.tab_pill.x;
+                let cur_right = self.tab_pill.x + self.tab_pill.w;
+                let next_left = approach(cur_left, target.x, dt_m, left_rate);
+                let next_right = approach(cur_right, target.right(), dt_m, right_rate);
+                let next_y = approach(self.tab_pill.y, target.y, dt_m, 22.0);
+                let next_h = approach(self.tab_pill.h, target.h, dt_m, 22.0);
+                let moving = (next_left - target.x).abs() > 0.15
+                    || (next_right - target.right()).abs() > 0.15
+                    || (next_y - target.y).abs() > 0.15
+                    || (next_h - target.h).abs() > 0.15;
                 if moving {
                     self.dirty = true;
                     animating = true;
                 }
-                self.tab_pill = next;
+                // A snapped jump lands exactly on target (never
+                // "moving"), so flag the repaint explicitly.
+                if snap_motion
+                    && (next_left != cur_left
+                        || next_right != cur_right
+                        || next_y != self.tab_pill.y
+                        || next_h != self.tab_pill.h)
+                {
+                    self.dirty = true;
+                    animating = true;
+                }
+                self.tab_pill = Rect {
+                    x: next_left,
+                    y: next_y,
+                    w: (next_right - next_left).max(0.0),
+                    h: next_h,
+                };
             }
         }
-        // Modal scrim fade.
-        let modal_target = if self.dialog.is_some() || self.menu.is_some() {
-            1.0
+        // Sidebar active pill elastic lead-trail glide.
+        if let Some((target_top, target_bottom)) = self.sidebar_pill_target {
+            if !self.sidebar_pill_init || self.sidebar_pill_alpha < 0.05 {
+                self.sidebar_pill_top = target_top;
+                self.sidebar_pill_bottom = target_bottom;
+                self.sidebar_pill_init = true;
+                self.dirty = true;
+            } else {
+                let moving_down = target_top > self.sidebar_pill_top;
+                let top_rate = if moving_down { 11.5 } else { 24.0 };
+                let bottom_rate = if moving_down { 24.0 } else { 11.5 };
+                let next_top = approach(self.sidebar_pill_top, target_top, dt_m, top_rate);
+                let next_bottom = approach(self.sidebar_pill_bottom, target_bottom, dt_m, bottom_rate);
+                if (next_top - target_top).abs() > 0.15
+                    || (next_bottom - target_bottom).abs() > 0.15
+                {
+                    self.dirty = true;
+                    animating = true;
+                }
+                if snap_motion
+                    && (next_top != self.sidebar_pill_top
+                        || next_bottom != self.sidebar_pill_bottom)
+                {
+                    self.dirty = true;
+                    animating = true;
+                }
+                self.sidebar_pill_top = next_top;
+                self.sidebar_pill_bottom = next_bottom;
+            }
+            let next_a = approach(self.sidebar_pill_alpha, 1.0, dt_m, 20.0);
+            if (next_a - self.sidebar_pill_alpha).abs() > 0.004 {
+                self.sidebar_pill_alpha = next_a;
+                self.dirty = true;
+                animating = true;
+            } else {
+                self.sidebar_pill_alpha = 1.0;
+            }
         } else {
-            0.0
-        };
-        let next_modal = approach(self.modal_alpha, modal_target, dt, 20.0);
+            let next_a = approach(self.sidebar_pill_alpha, 0.0, dt_m, 20.0);
+            if (next_a - self.sidebar_pill_alpha).abs() > 0.004 {
+                self.sidebar_pill_alpha = next_a;
+                self.dirty = true;
+                animating = true;
+            } else {
+                self.sidebar_pill_alpha = 0.0;
+            }
+        }
+        // Modal scrim fade (dialogs only) and menu card entrance fade.
+        let modal_target = if self.dialog.is_some() { 1.0 } else { 0.0 };
+        let next_modal = approach(self.modal_alpha, modal_target, dt_m, 20.0);
         if (next_modal - self.modal_alpha).abs() > 0.002 {
             self.modal_alpha = next_modal;
             self.dirty = true;
             animating = true;
         } else {
             self.modal_alpha = modal_target;
+        }
+        if self.menu.is_some() {
+            self.menu_enter.scale = look.motion_scale.max(0.01);
+            self.menu_enter.reduced_motion = snap_motion;
+            if self.menu_enter.advance(dt) {
+                self.dirty = true;
+                animating = true;
+            }
+            self.menu_alpha = self.menu_enter.transform().0;
+        } else {
+            self.menu_alpha = 0.0;
+        }
+        // Sidebar section fold/unfold: refresh motion scale/reduced from the
+        // look each tick (same site as the menu tween) and advance with raw
+        // dt — FoldTween applies the scale internally.
+        let fold_scale = if look.motion_scale.is_finite() {
+            look.motion_scale.max(0.01)
+        } else {
+            1.0
+        };
+        for section in &mut self.sections_open {
+            section.scale = fold_scale;
+            section.reduced_motion = snap_motion;
+            if section.advance(dt) {
+                self.dirty = true;
+                animating = true;
+            }
+        }
+        // Header button tooltips (delayed hover reveal).
+        let want_tip = if self.dialog.is_none() && self.menu.is_none() && self.drag.is_none() {
+            self.hover.as_ref().filter(|h| {
+                matches!(
+                    h,
+                    Hit::SidebarToggle
+                        | Hit::Back
+                        | Hit::Forward
+                        | Hit::Up
+                        | Hit::Preview
+                        | Hit::ViewMode
+                        | Hit::SortButton
+                        | Hit::HeaderMore
+                        | Hit::NewTab
+                )
+            }).cloned()
+        } else {
+            None
+        };
+        if want_tip != self.tooltip_hit {
+            self.tooltip_hit = want_tip;
+            self.tooltip_delay = 0.0;
+            self.tooltip_alpha = 0.0;
+            self.dirty = true;
+        }
+        if self.tooltip_hit.is_some() {
+            if self.tooltip_delay < 0.45 {
+                self.tooltip_delay += dt;
+                animating = true;
+            } else {
+                let next_a = approach(self.tooltip_alpha, 1.0, dt_m, 22.0);
+                if (next_a - self.tooltip_alpha).abs() > 0.004 {
+                    self.tooltip_alpha = next_a;
+                    self.dirty = true;
+                    animating = true;
+                } else {
+                    self.tooltip_alpha = 1.0;
+                }
+            }
         }
         // Snackbar lifetime and fade.
         let now = Instant::now();
@@ -380,7 +609,7 @@ impl FilesWindow {
                 snack.closing = true;
             }
             let target = if snack.closing { 0.0 } else { 1.0 };
-            let next = approach(snack.opacity, target, dt, 16.0);
+            let next = approach(snack.opacity, target, dt_m, 16.0);
             if (next - snack.opacity).abs() > 0.002 {
                 snack.opacity = next;
                 self.dirty = true;
@@ -436,6 +665,37 @@ impl FilesWindow {
         match kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 if self.pointer_down {
+                    if let Some(grab_x) = self.path_scroll_drag {
+                        if let Some(metrics) = self.layout.path_scroll_metrics {
+                            let target = widgets::scrollbar_offset_at_h(
+                                metrics,
+                                px - grab_x,
+                                self.layout.path_max_scroll,
+                            );
+                            self.path_scroll = target;
+                            self.path_scroll_follow_end = false;
+                            self.dirty = true;
+                            return;
+                        }
+                    }
+                    if let Some(grab_y) = self.scrollbar_drag {
+                        if let Some(metrics) = self.layout.scrollbar_metrics {
+                            let target = widgets::scrollbar_offset_at(
+                                metrics,
+                                py - grab_y,
+                                self.max_scroll,
+                            );
+                            if let Some(tab) = self.active_tab_mut() {
+                                tab.scroll_anim = None;
+                                tab.coasting = false;
+                                tab.pad_velocity = 0.0;
+                                tab.scroll_y = target;
+                                tab.scroll_target = target;
+                            }
+                            self.dirty = true;
+                            return;
+                        }
+                    }
                     if self.band.is_some() {
                         let band = {
                             let band = self.band.as_mut().expect("band");
@@ -484,9 +744,17 @@ impl FilesWindow {
             PointerEventKind::Press { button, .. } => {
                 let hit_click = hit.clone();
                 if *button == BTN_RIGHT {
-                    if matches!(hit_click, Some(Hit::MenuScrim | Hit::ModalScrim)) {
+                    if matches!(hit_click, Some(Hit::MenuScrim)) {
                         self.menu = None;
-                        self.dialog = None;
+                        self.hover = None;
+                        self.pressed = None;
+                        self.dirty = true;
+                        return;
+                    }
+                    if matches!(hit_click, Some(Hit::ModalScrim)) {
+                        if let Some(dialog) = self.dialog.take() {
+                            self.resolve_dialog_choice(dialog.cancel_choice());
+                        }
                         self.hover = None;
                         self.pressed = None;
                         self.dirty = true;
@@ -576,6 +844,53 @@ impl FilesWindow {
                             self.dirty = true;
                             return;
                         }
+                        Hit::ContentScrollbar => {
+                            if let Some(metrics) = self.layout.scrollbar_metrics {
+                                let grab = if py >= metrics.thumb.y && py <= metrics.thumb.bottom()
+                                {
+                                    py - metrics.thumb.y
+                                } else {
+                                    let target = widgets::scrollbar_offset_at(
+                                        metrics,
+                                        py - metrics.thumb.h * 0.5,
+                                        self.max_scroll,
+                                    );
+                                    if let Some(tab) = self.active_tab_mut() {
+                                        tab.scroll_anim = None;
+                                        tab.scroll_y = target;
+                                        tab.scroll_target = target;
+                                    }
+                                    metrics.thumb.h * 0.5
+                                };
+                                self.scrollbar_drag = Some(grab);
+                                self.pressed = Some(Hit::ContentScrollbar);
+                                self.dirty = true;
+                                return;
+                            }
+                        }
+                        Hit::PathScrollbar => {
+                            if let Some(metrics) = self.layout.path_scroll_metrics {
+                                let max_scroll = self.layout.path_max_scroll.max(0.0);
+                                let grab = if px >= metrics.thumb.x
+                                    && px <= metrics.thumb.x + metrics.thumb.w
+                                {
+                                    px - metrics.thumb.x
+                                } else {
+                                    let target = widgets::scrollbar_offset_at_h(
+                                        metrics,
+                                        px - metrics.thumb.w * 0.5,
+                                        max_scroll,
+                                    );
+                                    self.path_scroll = target;
+                                    self.path_scroll_follow_end = false;
+                                    metrics.thumb.w * 0.5
+                                };
+                                self.path_scroll_drag = Some(grab);
+                                self.pressed = Some(Hit::PathScrollbar);
+                                self.dirty = true;
+                                return;
+                            }
+                        }
                         Hit::Background => {
                             self.band_candidate_begin(px, py, modifiers);
                             self.pressed = None;
@@ -606,6 +921,16 @@ impl FilesWindow {
                     return;
                 }
                 self.pointer_down = false;
+                if self.path_scroll_drag.take().is_some() {
+                    self.pressed = None;
+                    self.dirty = true;
+                    return;
+                }
+                if self.scrollbar_drag.take().is_some() {
+                    self.pressed = None;
+                    self.dirty = true;
+                    return;
+                }
                 if self.band.is_some() {
                     self.band = None;
                     self.dirty = true;
@@ -645,10 +970,13 @@ impl FilesWindow {
                 self.dirty = true;
             }
             PointerEventKind::Axis {
-                vertical, source, ..
+                horizontal,
+                vertical,
+                source,
+                ..
             } => {
                 self.current_modifiers = modifiers;
-                self.handle_axis(vertical, *source);
+                self.handle_axis(horizontal, vertical, *source);
             }
         }
     }
@@ -702,12 +1030,6 @@ impl FilesWindow {
             Hit::Back => self.go_back(),
             Hit::Forward => self.go_forward(),
             Hit::Up => self.go_up(out),
-            Hit::Refresh => self.load_tab(self.active, true),
-            Hit::Hidden => {
-                self.prefs.hidden = !self.prefs.hidden;
-                self.prefs_changed();
-                self.refilter_all();
-            }
             Hit::ViewMode => {
                 self.prefs.grid = !self.prefs.grid;
                 self.prefs_changed();
@@ -731,19 +1053,34 @@ impl FilesWindow {
                 self.prefs_changed();
                 self.refilter_all();
             }
-            Hit::More => {
-                let rect = self.region_rect(&Hit::More);
+            Hit::HeaderMore => {
+                let target_hit = hit.clone();
+                let rect = self.region_rect(&target_hit);
                 let pos = rect
-                    .map(|rect| (rect.x, rect.bottom() + 4.0))
+                    .map(|rect| ((rect.right() - 220.0 * self.scene_scale()).max(8.0), rect.bottom() + 4.0))
                     .unwrap_or(self.pointer_pos);
-                self.background_menu(pos);
+                self.header_more_menu(pos);
             }
-            Hit::NewFolder => self.new_folder(),
-            Hit::TrashSelected => self.trash_selection(),
+            Hit::UnlockFolder => {
+                // Permission card's primary action: a new administrator
+                // window at this folder (single systemized path).
+                let path = self.current_path();
+                if !self.admin {
+                    *out = Self::open_as_root_outcome(&path);
+                }
+            }
+            Hit::RetryFolder => self.load_tab(self.active, true),
+            Hit::ContentScrollbar | Hit::PathScrollbar => {}
             Hit::Crumb(path) | Hit::Place(path) => self.navigate(path, out),
             Hit::Section(index) => {
                 if let Some(open) = self.sections_open.get_mut(index) {
-                    *open = !*open;
+                    open.scale = if self.motion_scale.is_finite() {
+                        self.motion_scale.max(0.01)
+                    } else {
+                        1.0
+                    };
+                    open.reduced_motion = motion_snap(self.motion_scale, self.reduced_motion);
+                    open.toggle();
                     self.dirty = true;
                 }
             }

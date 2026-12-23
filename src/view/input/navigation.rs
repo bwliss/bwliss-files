@@ -27,13 +27,17 @@ impl FilesWindow {
         };
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let _ = tx.send(read_folder(&path));
+            let _ = tx.send(ops::load_folder_worker(&path));
         });
         tab.pending = Some(rx);
         tab.error = None;
+        // In an administrator instance every tab is admin from the start;
+        // the load result confirms it (its worker runs as root too).
+        tab.as_admin = self.admin;
         if fresh {
             tab.entries.clear();
             tab.shown.clear();
+            tab.free_bytes = None;
             tab.query.clear();
             tab.selected.clear();
             tab.focus = None;
@@ -55,6 +59,12 @@ impl FilesWindow {
         self.load_tab(index, true);
     }
 
+    fn reset_path_scroll(&mut self) {
+        self.path_scroll = 0.0;
+        self.path_scroll_follow_end = true;
+        self.path_scroll_drag = None;
+    }
+
     pub fn navigate(&mut self, path: PathBuf, out: &mut Outcome) {
         let target = fs::canonicalize(&path).unwrap_or(path);
         if !target.is_dir() {
@@ -68,7 +78,17 @@ impl FilesWindow {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        if tab.path() != target {
+        let push_dir = if tab.path() != target {
+            if tab.path().starts_with(&target) {
+                -1.0
+            } else {
+                1.0
+            }
+        } else {
+            0.0
+        };
+        let path_changed = tab.path() != target;
+        if path_changed {
             tab.history.truncate(tab.current + 1);
             tab.history.push(target);
             if tab.history.len() > 60 {
@@ -79,6 +99,11 @@ impl FilesWindow {
                 tab.current += 1;
             }
             tab.pending_select = None;
+            tab.view_push = push_dir * 28.0 * self.layout_scale;
+            tab.view_fade = 0.35;
+        }
+        if path_changed {
+            self.reset_path_scroll();
         }
         self.load_tab(index, true);
         let _ = out;
@@ -92,6 +117,9 @@ impl FilesWindow {
         if tab.current > 0 {
             tab.current -= 1;
             tab.pending_select = None;
+            tab.view_push = -28.0 * self.layout_scale;
+            tab.view_fade = 0.35;
+            self.reset_path_scroll();
             self.load_tab(index, true);
         }
     }
@@ -104,6 +132,9 @@ impl FilesWindow {
         if tab.current + 1 < tab.history.len() {
             tab.current += 1;
             tab.pending_select = None;
+            tab.view_push = 28.0 * self.layout_scale;
+            tab.view_fade = 0.35;
+            self.reset_path_scroll();
             self.load_tab(index, true);
         }
     }
@@ -268,10 +299,13 @@ impl FilesWindow {
         }
         let target = fs::canonicalize(&path).unwrap_or(path);
         let tab = Tab::new(target);
+        let new_id = tab.id;
+        self.tab_anims.insert(new_id, TabChipAnim { enter: 0.0 });
         self.tabs.push(tab);
         let index = self.tabs.len() - 1;
         if activate {
             self.active = index;
+            self.reset_path_scroll();
         }
         self.load_tab(index, true);
         self.bar_edit = None;
@@ -281,7 +315,13 @@ impl FilesWindow {
 
     pub fn switch_tab(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
+            let dir = if index > self.active { 1.0 } else { -1.0 };
             self.active = index;
+            self.reset_path_scroll();
+            if let Some(tab) = self.tabs.get_mut(index) {
+                tab.view_push = dir * 20.0 * self.layout_scale;
+                tab.view_fade = 0.4;
+            }
             self.bar_edit = None;
             self.rename = None;
             self.menu = None;
@@ -296,8 +336,28 @@ impl FilesWindow {
         if index >= self.tabs.len() {
             return;
         }
+        let chip_rect = self.layout.tabs.get(index).copied();
         let removed = self.tabs.remove(index);
-        self.closed_tabs.push(removed.path().to_path_buf());
+        self.tab_anims.remove(&removed.id);
+        let path = removed.path().to_path_buf();
+        if !self.tabs.is_empty() {
+            if let Some(rect) = chip_rect {
+                let icon = if path == Path::new("/") {
+                    "hard_drive"
+                } else if path == self.home {
+                    "home"
+                } else {
+                    "folder"
+                };
+                self.closing_tabs.push(ClosingTab {
+                    icon,
+                    x: rect.x,
+                    w: rect.w,
+                    keep: 1.0,
+                });
+            }
+        }
+        self.closed_tabs.push(path);
         if self.closed_tabs.len() > 20 {
             self.closed_tabs.remove(0);
         }
@@ -307,8 +367,10 @@ impl FilesWindow {
         }
         if index < self.active {
             self.active -= 1;
+            self.reset_path_scroll();
         } else if index == self.active {
             self.active = self.active.min(self.tabs.len() - 1);
+            self.reset_path_scroll();
         }
         self.bar_edit = None;
         self.rename = None;
