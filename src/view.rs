@@ -2,24 +2,38 @@
 //! Native Files toplevel: navigation, tabs, previews, selection and file actions.
 
 use super::ops::{
-    self, category, contract_home, ellipsize, ellipsize_left, format_modified, format_size,
+    self, category, contract_home, ellipsize, format_modified, format_size,
     free_folder_name, glyph, kind_label, looks_like_path, metadata_rows, path_title, path_to_uri,
-    read_folder, resolve_typed_path, sort_shown, text_width_estimate, wrap_text, Category, Entry,
-    FilesPrefs, PreviewData, SortKey, TrashedItem,
+    pill_geometry, resolve_typed_path, sort_shown, text_width_estimate, wrap_mono_text,
+    wrap_text, Category, Entry, FilesPrefs,
+    FolderError, FolderLoadResult, PreviewData, SortKey, TrashedItem,
 };
+#[cfg(test)]
+use super::ops::read_folder;
 use super::*;
-use crate::render::{mix_rgb, text_vcenter, with_alpha, FontFamily, TextAnchor};
+use crate::render::{text_vcenter, with_alpha, FontFamily, TextAnchor};
+use glint::shapes::MaterialShape;
 use glint::theme::ThemePalette;
+use glint::typography::TypeRole;
+use glint::widgets::{
+    self, Elevation, FoldTween, MenuEnterTween, ScrollbarMetrics, TooltipAnchor, TooltipStyle,
+};
 use smithay_client_toolkit::seat::pointer::AxisScroll;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use wayland_client::protocol::wl_pointer::AxisSource;
 
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 const ROW_H: f32 = 42.0;
 const SIDEBAR_W: f32 = 236.0;
-const PREVIEW_W: f32 = 312.0;
+const PREVIEW_W: f32 = 304.0;
+const HEADER_H: f32 = 64.0;
+const TAB_STRIP_H: f32 = 44.0;
+const TAB_CHIP_H: f32 = 36.0;
+
+static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditMode {
@@ -33,12 +47,15 @@ struct BarEdit {
 }
 
 pub struct Tab {
+    pub id: u64,
     history: Vec<PathBuf>,
     current: usize,
     entries: Vec<Entry>,
     shown: Vec<usize>,
-    pending: Option<Receiver<std::io::Result<Vec<Entry>>>>,
-    error: Option<String>,
+    pending: Option<Receiver<FolderLoadResult>>,
+    error: Option<FolderError>,
+    as_admin: bool,
+    free_bytes: Option<u64>,
     query: String,
     scroll_y: f32,
     scroll_target: f32,
@@ -49,17 +66,22 @@ pub struct Tab {
     focus: Option<usize>,
     anchor: Option<usize>,
     pending_select: Option<String>,
+    view_push: f32,
+    view_fade: f32,
 }
 
 impl Tab {
     pub fn new(path: PathBuf) -> Self {
         Self {
+            id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
             history: vec![path],
             current: 0,
             entries: Vec::new(),
             shown: Vec::new(),
             pending: None,
             error: None,
+            as_admin: false,
+            free_bytes: None,
             query: String::new(),
             scroll_y: 0.0,
             scroll_target: 0.0,
@@ -70,12 +92,33 @@ impl Tab {
             focus: None,
             anchor: None,
             pending_select: None,
+            view_push: 0.0,
+            view_fade: 1.0,
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.history[self.current]
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct TabChipAnim {
+    pub enter: f32,
+}
+
+impl Default for TabChipAnim {
+    fn default() -> Self {
+        Self { enter: 1.0 }
+    }
+}
+
+#[derive(Clone)]
+pub struct ClosingTab {
+    pub icon: &'static str,
+    pub x: f32,
+    pub w: f32,
+    pub keep: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -92,14 +135,14 @@ pub enum Hit {
     Back,
     Forward,
     Up,
-    Refresh,
-    Hidden,
     ViewMode,
     Preview,
     SortButton,
-    More,
-    NewFolder,
-    TrashSelected,
+    HeaderMore,
+    UnlockFolder,
+    RetryFolder,
+    ContentScrollbar,
+    PathScrollbar,
     Sort(SortKey),
     Crumb(PathBuf),
     Place(PathBuf),
@@ -131,11 +174,18 @@ pub enum Hit {
 pub enum MenuAction {
     Open,
     OpenTab,
+    OpenAsRoot,
     Cut,
     Copy,
     PasteInto,
     Rename,
     CopyPath,
+    OpenInTerminal,
+    OpenInZed,
+    ConvertMedia,
+    BookmarkCurrent,
+    OpenInTerminalHere,
+    OpenInZedHere,
     Properties,
     Trash,
     NewFolder,
@@ -379,6 +429,10 @@ pub struct LayoutInfo {
     select_file: Option<Rect>,
     tabs: Vec<Rect>,
     chooser_rect: Rect,
+    scrollbar_metrics: Option<ScrollbarMetrics>,
+    path_bar: Rect,
+    path_max_scroll: f32,
+    path_scroll_metrics: Option<ScrollbarMetrics>,
 }
 
 impl Default for LayoutInfo {
@@ -397,6 +451,10 @@ impl Default for LayoutInfo {
             select_file: None,
             tabs: Vec::new(),
             chooser_rect: zero_rect(),
+            scrollbar_metrics: None,
+            path_bar: zero_rect(),
+            path_max_scroll: 0.0,
+            path_scroll_metrics: None,
         }
     }
 }
@@ -404,6 +462,12 @@ impl Default for LayoutInfo {
 pub(super) enum Outcome {
     None,
     Open(Vec<PathBuf>),
+    Spawn {
+        program: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        label: String,
+    },
     Close,
     Choose(PathBuf),
 }
@@ -420,7 +484,7 @@ pub(super) struct FilesWindow {
     bookmarks: Vec<(String, PathBuf)>,
     mounts: Vec<(String, PathBuf)>,
     network: Vec<(String, PathBuf)>,
-    sections_open: [bool; 4],
+    sections_open: [FoldTween; 4],
     sidebar_scroll: f32,
     sidebar_scroll_target: f32,
     tabs: Vec<Tab>,
@@ -448,10 +512,38 @@ pub(super) struct FilesWindow {
     hover_anim: HashMap<Hit, f32>,
     press_anim: HashMap<Hit, f32>,
     select_anim: HashMap<PathBuf, f32>,
+    tab_anims: HashMap<u64, TabChipAnim>,
+    closing_tabs: Vec<ClosingTab>,
     tab_pill: Rect,
     tab_pill_target: Option<Rect>,
     tab_pill_init: bool,
+    sidebar_pill_top: f32,
+    sidebar_pill_bottom: f32,
+    sidebar_pill_alpha: f32,
+    sidebar_pill_target: Option<(f32, f32)>,
+    sidebar_pill_init: bool,
+    loading_phase: f32,
+    caret_elapsed: f32,
+    tooltip_hit: Option<Hit>,
+    tooltip_delay: f32,
+    tooltip_alpha: f32,
+    scrollbar_drag: Option<f32>,
+    path_scroll: f32,
+    path_scroll_follow_end: bool,
+    path_scroll_drag: Option<f32>,
     modal_alpha: f32,
+    menu_alpha: f32,
+    menu_enter: MenuEnterTween,
+    /// libglint popup projection of `menu`, painted on a native
+    /// `xdg_popup` surface by the app shell (GTK4-style popover)
+    /// instead of inside this window. `None` until first opened.
+    popup_menu: Option<glint::context_menu::ContextMenu>,
+    /// Row pressed on the popup surface, awaiting release.
+    popup_pressed: Option<usize>,
+    /// True while the compositor popup surface is live; suppresses
+    /// the in-window menu paint (kept as fallback when popup creation
+    /// fails).
+    menu_popup_active: bool,
     snack: Option<Snack>,
     undo_stack: Vec<UndoEntry>,
     clipboard: Option<Clipboard>,
@@ -460,12 +552,21 @@ pub(super) struct FilesWindow {
     menu: Option<Menu>,
     preview: PreviewState,
     chooser: bool,
+    /// Administrator instance: launched through pkexec as a separate root
+    /// process. Every tab lists and edits as root in this window.
+    admin: bool,
     layout_init: bool,
     regions: Vec<(Rect, Hit)>,
     layout: LayoutInfo,
     visible_items: Vec<(usize, Rect)>,
     max_scroll: f32,
     last_sidebar_refresh: Instant,
+    /// Latest preference motion scale, refreshed every tick from the
+    /// look config so `ScrollAnim` creation (input handling, which has
+    /// no look handle) can scale durations at creation.
+    motion_scale: f32,
+    /// `BWLISS_REDUCED_MOTION`, cached once at startup.
+    reduced_motion: bool,
 }
 
 pub fn approach(current: f32, target: f32, dt: f32, rate: f32) -> f32 {
@@ -478,6 +579,140 @@ pub fn approach(current: f32, target: f32, dt: f32, rate: f32) -> f32 {
 
 pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Whether motion should snap straight to its target: reduced motion
+/// was requested, or the configured scale is effectively zero.
+pub fn motion_snap(motion_scale: f32, reduced_motion: bool) -> bool {
+    reduced_motion || !motion_scale.is_finite() || motion_scale <= 0.01
+}
+
+/// Elapsed time scaled for motion: dividing by `motion_scale` stretches
+/// (scale > 1) or compresses (scale < 1) every `approach`-driven rate
+/// while leaving scale 1.0 untouched (no baseline factor). Snapping
+/// returns infinity, which makes [`approach`] land exactly on target.
+pub fn motion_dt(dt: f32, motion_scale: f32, reduced_motion: bool) -> f32 {
+    if motion_snap(motion_scale, reduced_motion) {
+        return f32::INFINITY;
+    }
+    if dt.is_finite() && dt > 0.0 {
+        dt / motion_scale
+    } else {
+        0.0
+    }
+}
+
+/// Duration for a newly created `ScrollAnim`: the base duration scaled
+/// by the current motion scale, or 0 when motion snaps (callers jump
+/// straight to the target then).
+pub fn scroll_duration(base: f32, motion_scale: f32, reduced_motion: bool) -> f32 {
+    if motion_snap(motion_scale, reduced_motion) || !base.is_finite() || base <= 0.0 {
+        0.0
+    } else {
+        base * motion_scale
+    }
+}
+
+/// One exponential step of the animated corner scale toward the
+/// preference target (item 8): motion-scaled like every other tick
+/// rate, snapping under reduced motion. Paint paths read
+/// `look.corner_scale`, so stepping it here morphs every radius.
+pub fn step_corner_scale(
+    current: f32,
+    target: f32,
+    dt: f32,
+    motion_scale: f32,
+    reduced_motion: bool,
+) -> f32 {
+    let target = if target.is_finite() { target } else { current };
+    if !current.is_finite() {
+        return target;
+    }
+    approach(
+        current,
+        target,
+        motion_dt(dt, motion_scale, reduced_motion),
+        12.0,
+    )
+}
+
+/// Full body height of a sidebar section: its rows plus the trailing
+/// gap, or the empty hint height when it has no rows.
+pub fn sidebar_section_full_height(
+    row_count: usize,
+    row_h: f32,
+    trailing_gap: f32,
+    empty_h: f32,
+) -> f32 {
+    if row_count == 0 {
+        empty_h
+    } else {
+        row_count as f32 * row_h + trailing_gap
+    }
+}
+
+/// Animated body height of a sidebar section for its [`FoldTween`],
+/// shared by the probe and draw passes in chrome.rs so the active pill
+/// target and painted rows stay in lockstep while a section folds.
+pub fn sidebar_section_body_height(
+    row_count: usize,
+    row_h: f32,
+    trailing_gap: f32,
+    empty_h: f32,
+    tween: &FoldTween,
+) -> f32 {
+    tween.height(sidebar_section_full_height(
+        row_count,
+        row_h,
+        trailing_gap,
+        empty_h,
+    ))
+}
+
+/// Lucid `Theme.typeSize(role)`: the role's authored size through the
+/// configured font scale, so Files tracks fontScale like Lumen does.
+pub(super) fn role_size(look: &LookConfig, role: TypeRole) -> f32 {
+    look.type_size_for(role)
+}
+
+/// Lucid `Theme.typeWeight(role)`. The renderer quantizes it for the
+/// active family the same way `LText.qml` does.
+pub(super) fn role_weight(role: TypeRole) -> u16 {
+    role.weight()
+}
+
+/// Builds the shared Glint files-UI style for this window width.
+pub(super) fn files_ui_style(
+    theme: &ThemePalette,
+    look: &LookConfig,
+    logical_w: f32,
+) -> glint::files_ui::FilesStyle {
+    let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(logical_w / 540.);
+    let role = |role: TypeRole| (role_size(look, role), role_weight(role));
+    let mut style = glint::files_ui::FilesStyle::new(
+        *theme,
+        scale,
+        look.corner_scale,
+        look.files_background_alpha(),
+    );
+    style.body_small = role(TypeRole::BodySmall);
+    style.body_medium = role(TypeRole::BodyMedium);
+    style.label_small = role(TypeRole::LabelSmall);
+    style.label_medium = role(TypeRole::LabelMedium);
+    style.label_large = role(TypeRole::LabelLarge);
+    style.title_small = role(TypeRole::TitleSmall);
+    style.title_medium = role(TypeRole::TitleMedium);
+    style.headline_small = role(TypeRole::HeadlineSmall);
+    style
+}
+
+/// Weak text tuned for dark surfaces washes out on near-white ones.
+pub(super) fn secondary_alpha(theme: &ThemePalette, alpha: f32) -> f32 {
+    if theme.is_light() {
+        alpha.clamp(0.82, 1.0)
+    } else {
+        alpha
+    }
 }
 
 pub fn apply_filter(tab: &mut Tab, prefs: &FilesPrefs) {
@@ -512,23 +747,38 @@ pub fn poll_tab(tab: &mut Tab, prefs: &FilesPrefs) -> bool {
         result => {
             tab.pending = None;
             match result {
-                Ok(Ok(entries)) => {
-                    tab.entries = entries;
-                    tab.error = None;
-                    apply_filter(tab, prefs);
-                    if let Some(name) = tab.pending_select.take() {
-                        if let Some(index) = tab
-                            .shown
-                            .iter()
-                            .position(|&item| tab.entries[item].name == name)
-                        {
-                            tab.selected.insert(index);
-                            tab.focus = Some(index);
+                Ok(load) => {
+                    if let Some(free) = load.free_bytes {
+                        tab.free_bytes = Some(free);
+                    }
+                    match load.entries {
+                        Ok(entries) => {
+                            tab.entries = entries;
+                            tab.error = None;
+                            tab.as_admin = load.as_admin;
+                            tab.view_fade = 0.0;
+                            apply_filter(tab, prefs);
+                            if let Some(name) = tab.pending_select.take() {
+                                if let Some(index) = tab
+                                    .shown
+                                    .iter()
+                                    .position(|&item| tab.entries[item].name == name)
+                                {
+                                    tab.selected.insert(index);
+                                    tab.focus = Some(index);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tab.free_bytes = None;
+                            tab.as_admin = false;
+                            tab.error = Some(err);
                         }
                     }
                 }
-                Ok(Err(err)) => tab.error = Some(err.to_string()),
-                Err(_) => tab.error = Some("Directory reader stopped".into()),
+                Err(_) => {
+                    tab.error = Some(FolderError::Other("Directory reader stopped".into()));
+                }
             }
             true
         }
@@ -628,6 +878,104 @@ mod tests {
             retarget_hit_anim(&mut map, Some(&Hit::Back), 0.016, 20.0);
         }
         assert!(map.get(&hit).copied().unwrap_or(0.0) > 0.95);
+    }
+
+    #[test]
+    fn motion_scaling_stretches_rates_and_snaps_when_reduced() {
+        // Scale 1.0 is the identity (no baseline factor).
+        assert_eq!(motion_dt(0.016, 1.0, false), 0.016);
+        // Scale 2 halves progress per frame; 0.5 doubles it.
+        assert!((motion_dt(0.016, 2.0, false) - 0.008).abs() < 1e-9);
+        assert!((motion_dt(0.016, 0.5, false) - 0.032).abs() < 1e-9);
+        // Snap: tiny/zero/negative/non-finite scales and reduced motion.
+        for (scale, reduced) in [(0.0, false), (0.01, false), (-1.0, false), (f32::NAN, false), (1.0, true)] {
+            assert!(motion_snap(scale, reduced), "scale={scale} reduced={reduced}");
+            assert_eq!(motion_dt(0.016, scale, reduced), f32::INFINITY);
+            assert_eq!(scroll_duration(0.16, scale, reduced), 0.0);
+            // approach() with the snap dt lands exactly on target.
+            assert_eq!(approach(0.0, 1.0, motion_dt(0.016, scale, reduced), 20.0), 1.0);
+        }
+        assert!(!motion_snap(0.5, false));
+        assert!(!motion_snap(2.0, false));
+        // ScrollAnim durations scale at creation.
+        assert!((scroll_duration(0.16, 2.0, false) - 0.32).abs() < 1e-9);
+        assert!((scroll_duration(0.16, 0.5, false) - 0.08).abs() < 1e-9);
+        assert!((scroll_duration(0.16, 1.0, false) - 0.16).abs() < 1e-9);
+    }
+
+    #[test]
+    fn corner_scale_step_is_monotonic_motion_scaled_and_settles() {
+        // Monotonic approach without overshoot, from both sides.
+        let mut value = 0.0;
+        for _ in 0..30 {
+            let next = step_corner_scale(value, 1.5, 0.016, 1.0, false);
+            assert!(next >= value && next <= 1.5);
+            value = next;
+        }
+        assert!(value > 1.4 && value < 1.5);
+        for _ in 0..300 {
+            value = step_corner_scale(value, 1.5, 0.016, 1.0, false);
+        }
+        assert_eq!(value, 1.5);
+        // Scale 2 is slower than scale 1 over the same elapsed time;
+        // scale 0.5 is faster.
+        let slow = step_corner_scale(0.0, 1.0, 0.016, 2.0, false);
+        let normal = step_corner_scale(0.0, 1.0, 0.016, 1.0, false);
+        let fast = step_corner_scale(0.0, 1.0, 0.016, 0.5, false);
+        assert!(slow < normal && normal < fast);
+        // Snap under reduced motion / zero scale.
+        assert_eq!(step_corner_scale(0.2, 1.3, 0.016, 1.0, true), 1.3);
+        assert_eq!(step_corner_scale(0.2, 1.3, 0.016, 0.0, false), 1.3);
+        // Already at target stays put at any scale.
+        assert_eq!(step_corner_scale(1.0, 1.0, 0.016, 2.0, false), 1.0);
+    }
+
+    #[test]
+    fn sidebar_sections_share_animated_body_heights_and_snap() {
+        let row_h = 42.0;
+        let gap = 6.0;
+        let empty_h = 26.0;
+        assert_eq!(sidebar_section_full_height(3, row_h, gap, empty_h), 132.0);
+        assert_eq!(sidebar_section_full_height(0, row_h, gap, empty_h), 26.0);
+
+        let mut tween = FoldTween::new(true);
+        assert_eq!(
+            sidebar_section_body_height(3, row_h, gap, empty_h, &tween),
+            132.0
+        );
+        tween.set_open(false);
+        let mut prev = sidebar_section_body_height(3, row_h, gap, empty_h, &tween);
+        for _ in 0..60 {
+            tween.advance(1.0 / 60.0);
+            let h = sidebar_section_body_height(3, row_h, gap, empty_h, &tween);
+            assert!(h <= prev && h >= 0.0, "{prev} -> {h}");
+            prev = h;
+        }
+        assert_eq!(prev, 0.0);
+
+        // Reversal mid-flight preserves the animated height (no jump).
+        tween.toggle();
+        tween.advance(0.1);
+        let mid = sidebar_section_body_height(3, row_h, gap, empty_h, &tween);
+        assert!(mid > 0.0 && mid < 132.0);
+        tween.toggle();
+        assert_eq!(
+            sidebar_section_body_height(3, row_h, gap, empty_h, &tween),
+            mid
+        );
+
+        // Reduced motion snaps immediately.
+        let mut reduced = FoldTween::new(false);
+        reduced.reduced_motion = true;
+        reduced.toggle();
+        assert_eq!(
+            sidebar_section_body_height(3, row_h, gap, empty_h, &reduced),
+            132.0
+        );
+        assert_eq!(
+            sidebar_section_body_height(0, row_h, gap, empty_h, &reduced),
+            26.0
+        );
     }
 
     #[test]

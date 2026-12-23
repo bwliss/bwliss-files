@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow path-bar, sidebar and hint rendering.
+//! FilesWindow path-bar and sidebar rendering.
 
-use crate::render::icon_vcenter;
 use super::*;
 
 impl FilesWindow {
@@ -16,326 +15,126 @@ impl FilesWindow {
         theme: &ThemePalette,
         hover_anim: &HashMap<Hit, f32>,
         press_anim: &HashMap<Hit, f32>,
+        layout: &mut LayoutInfo,
     ) {
+        let style = files_ui_style(theme, look, self.target.logical_w as f32);
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
-        let w = self.target.logical_w as f32;
-        let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(w / 540.);
-        let dp = |v: f32| v * scale;
-        let rgb = |v: [u8; 3]| {
-            [
-                v[0] as f32 / 255.,
-                v[1] as f32 / 255.,
-                v[2] as f32 / 255.,
-                1.,
-            ]
-        };
-        let ink = rgb(theme.on_surface);
-        let dim = rgb(theme.on_surface_variant);
-        let accent = rgb(theme.primary);
-        let highest = rgb(theme.surface_container_highest);
-        let alpha = look.files_background_alpha();
-        let bg = with_alpha(rgb(theme.surface_container_high), (alpha * 0.86).clamp(0.32, 1.0));
-        let drop_target = self
+        let as_admin = self.active_tab().is_some_and(|tab| tab.as_admin);
+        let filter_query = self
+            .active_tab()
+            .map(|tab| tab.query.clone())
+            .filter(|q| !q.is_empty());
+        let drop_path = self
             .drag
             .as_ref()
             .and_then(|_| self.hover.as_ref())
             .and_then(|hit| self.drop_target_for_hit(Some(hit)));
-        scene.round_rect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, bg);
         regions.push((rect, Hit::PathBar));
-        let draw_icon = |scene: &mut Scene, cx: f32, cy: f32, name: &str, size: f32, color| {
-            scene.text_anchored(
-                cx,
-                icon_vcenter(cy, size),
-                name,
-                size,
-                400,
-                color,
-                FontFamily::Icons,
-                TextAnchor::Center,
-            );
-        };
-        let clear_rect = Rect {
-            x: rect.right() - dp(30.),
-            y: rect.cy() - dp(12.),
-            w: dp(24.),
-            h: dp(24.),
-        };
-        let draw_clear = |scene: &mut Scene, regions: &mut Vec<(Rect, Hit)>| {
-            let hit = Hit::EditClear;
-            let ht = av(hover_anim, &hit);
-            if ht > 0.01 {
-                scene.round_rect(
-                    clear_rect.x,
-                    clear_rect.y,
-                    clear_rect.w,
-                    clear_rect.h,
-                    dp(12.),
-                    with_alpha(highest, 0.8 * ht),
-                );
-            }
-            draw_icon(
-                scene,
-                clear_rect.cx(),
-                clear_rect.cy(),
-                "close",
-                dp(14.),
-                dim,
-            );
-            regions.push((clear_rect, hit));
-        };
-        if let Some(edit) = &self.bar_edit {
-            scene.outlined_round_rect(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                rect.h * 0.5,
-                dp(1.5),
-                [0.0; 4],
-                accent,
-            );
-            draw_icon(
-                scene,
-                rect.x + dp(21.),
-                rect.cy(),
-                if edit.mode == EditMode::Path {
-                    "folder_open"
-                } else {
-                    "search"
-                },
-                dp(18.),
-                accent,
-            );
-            let text_x = rect.x + dp(40.);
-            let text_w = (rect.w - dp(54.) - if edit.text.is_empty() { 0.0 } else { dp(28.) }).max(dp(20.));
-            let font = dp(14.);
-            let (shown, color) = if edit.text.is_empty() {
-                (
-                    ellipsize(
-                        if edit.mode == EditMode::Path {
-                            "Go to a folder…"
-                        } else {
-                            "Filter this folder…"
-                        },
-                        text_w,
-                        font,
-                    ),
-                    with_alpha(dim, 0.65),
-                )
-            } else {
-                (ellipsize_left(&edit.text, text_w, font), ink)
-            };
-            scene.text(
-                text_x,
-                text_vcenter(rect.cy(), font),
-                shown.clone(),
-                font,
-                500,
-                color,
-                FontFamily::Sans,
-            );
-            let cursor_offset = if edit.text.is_empty() {
-                0.0
-            } else {
-                text_width_estimate(&shown, font).min(text_w)
-            };
-            let cursor_x = (text_x + cursor_offset + dp(1.)).min(text_x + text_w);
-            scene.round_rect(
-                cursor_x,
-                rect.cy() - dp(8.),
-                dp(1.5),
-                dp(16.),
-                dp(0.75),
-                accent,
-            );
-            if !edit.text.is_empty() {
-                draw_clear(scene, regions);
-            }
-        } else if let Some(tab) = self.active_tab() {
-            if !tab.query.is_empty() {
-                draw_icon(
-                    scene,
-                    rect.x + dp(21.),
-                    rect.cy(),
-                    "search",
-                    dp(18.),
-                    accent,
-                );
-                let text_x = rect.x + dp(40.);
-                let text_w = (rect.w - dp(82.)).max(dp(20.));
-                let font = dp(14.);
-                let text = ellipsize(&format!("Filter: {}", tab.query), text_w, font);
-                scene.text(
-                    text_x,
-                    text_vcenter(rect.cy(), font),
-                    text,
-                    font,
-                    500,
-                    ink,
-                    FontFamily::Sans,
-                );
-                draw_clear(scene, regions);
-            } else {
-                draw_icon(
-                    scene,
-                    rect.x + dp(21.),
-                    rect.cy(),
-                    if nav_path == Path::new("/") {
-                        "hard_drive"
-                    } else {
-                        "folder"
-                    },
-                    dp(18.),
-                    accent,
-                );
-                let mut crumbs: Vec<(String, &'static str, PathBuf)> = Vec::new();
-                if let Ok(rest) = nav_path.strip_prefix(&self.home) {
-                    crumbs.push(("Home".into(), "home", self.home.clone()));
-                    let mut acc = self.home.clone();
-                    for component in rest.components() {
-                        acc.push(component.as_os_str());
-                        let label = component.as_os_str().to_string_lossy().into_owned();
-                        if !label.is_empty() {
-                            crumbs.push((label, "", acc.clone()));
-                        }
-                    }
-                } else {
-                    crumbs.push(("File system".into(), "hard_drive", PathBuf::from("/")));
-                    let mut acc = PathBuf::from("/");
-                    for component in nav_path.components() {
-                        if matches!(component, std::path::Component::RootDir) {
-                            continue;
-                        }
-                        acc.push(component.as_os_str());
-                        let label = component.as_os_str().to_string_lossy().into_owned();
-                        crumbs.push((label, "", acc.clone()));
-                    }
-                }
-                let area_x = rect.x + dp(38.);
-                let area_w = (rect.w - dp(48.)).max(dp(20.));
-                let font = dp(13.);
-                let widths: Vec<f32> = crumbs
-                    .iter()
-                    .map(|(label, glyph_name, _)| {
-                        dp(18.)
-                            + if glyph_name.is_empty() { 0.0 } else { dp(20.) }
-                            + text_width_estimate(label, font)
-                    })
-                    .collect();
-                let chevron_w = dp(14.);
-                let mut total: f32 = widths.iter().sum::<f32>()
-                    + chevron_w * crumbs.len().saturating_sub(1) as f32;
-                let mut start = 0usize;
-                while start + 1 < crumbs.len() && total > area_w {
-                    total -= widths[start] + chevron_w;
-                    start += 1;
-                }
-                let mut x = area_x;
-                if start > 0 {
-                    scene.text(
-                        x,
-                        text_vcenter(rect.cy(), font),
-                        "…",
-                        font,
-                        500,
-                        dim,
-                        FontFamily::Sans,
-                    );
-                    x += dp(16.);
-                }
-                for index in start..crumbs.len() {
-                    let (label, glyph_name, path) = &crumbs[index];
-                    if index > start {
-                        draw_icon(
-                            scene,
-                            x + chevron_w * 0.5,
-                            rect.cy(),
-                            "chevron_right",
-                            dp(13.),
-                            dim,
-                        );
-                        x += chevron_w;
-                    }
-                    let width = widths[index];
-                    let crumb_rect = Rect {
-                        x,
-                        y: rect.y + dp(4.),
-                        w: width.max(dp(20.)),
-                        h: rect.h - dp(8.),
-                    };
-                    let last = index + 1 == crumbs.len();
-                    let hit = Hit::Crumb(path.clone());
-                    if last {
-                        scene.round_rect(
-                            crumb_rect.x,
-                            crumb_rect.y,
-                            crumb_rect.w,
-                            crumb_rect.h,
-                            crumb_rect.h * 0.5,
-                            with_alpha(highest, 0.55),
-                        );
-                    }
-                    let ht = av(hover_anim, &hit);
-                    if ht > 0.01 {
-                        scene.round_rect(
-                            crumb_rect.x,
-                            crumb_rect.y,
-                            crumb_rect.w,
-                            crumb_rect.h,
-                            crumb_rect.h * 0.5,
-                            with_alpha(accent, 0.2 * ht),
-                        );
-                    }
-                    let pt = av(press_anim, &hit);
-                    if pt > 0.01 {
-                        scene.round_rect(
-                            crumb_rect.x,
-                            crumb_rect.y,
-                            crumb_rect.w,
-                            crumb_rect.h,
-                            crumb_rect.h * 0.5,
-                            with_alpha(accent, 0.14 * pt),
-                        );
-                    }
-                    if drop_target.as_ref() == Some(path) {
-                        scene.outlined_round_rect(
-                            crumb_rect.x,
-                            crumb_rect.y,
-                            crumb_rect.w,
-                            crumb_rect.h,
-                            crumb_rect.h * 0.5,
-                            dp(1.5),
-                            with_alpha(accent, 0.14),
-                            accent,
-                        );
-                    }
-                    let mut text_x = x + dp(9.);
-                    if !glyph_name.is_empty() {
-                        draw_icon(
-                            scene,
-                            x + dp(19.),
-                            rect.cy(),
-                            glyph_name,
-                            dp(16.),
-                            if last { ink } else { dim },
-                        );
-                        text_x = x + dp(29.);
-                    }
-                    let max_text = (crumb_rect.right() - dp(7.) - text_x).max(dp(10.));
-                    let shown = ellipsize(label, max_text, font);
-                    scene.text(
-                        text_x,
-                        text_vcenter(rect.cy(), font),
-                        shown,
-                        font,
-                        if last { 600 } else { 500 },
-                        if last { ink } else { dim },
-                        FontFamily::Sans,
-                    );
-                    regions.push((crumb_rect, hit));
-                    x += width;
+        layout.path_bar = rect;
+        layout.path_max_scroll = 0.0;
+        layout.path_scroll_metrics = None;
+
+        let mut crumb_labels: Vec<String> = Vec::new();
+        let mut crumb_icons: Vec<Option<&'static str>> = Vec::new();
+        let mut crumb_paths: Vec<PathBuf> = Vec::new();
+        if let Ok(rest) = nav_path.strip_prefix(&self.home) {
+            crumb_labels.push("Home".into());
+            crumb_icons.push(Some("home"));
+            crumb_paths.push(self.home.clone());
+            let mut acc = self.home.clone();
+            for component in rest.components() {
+                acc.push(component.as_os_str());
+                let label = component.as_os_str().to_string_lossy().into_owned();
+                if !label.is_empty() {
+                    crumb_labels.push(label);
+                    crumb_icons.push(None);
+                    crumb_paths.push(acc.clone());
                 }
             }
+        } else {
+            crumb_labels.push("File system".into());
+            crumb_icons.push(Some("hard_drive"));
+            crumb_paths.push(PathBuf::from("/"));
+            let mut acc = PathBuf::from("/");
+            for component in nav_path.components() {
+                if matches!(component, std::path::Component::RootDir) {
+                    continue;
+                }
+                acc.push(component.as_os_str());
+                let label = component.as_os_str().to_string_lossy().into_owned();
+                crumb_labels.push(label);
+                crumb_icons.push(None);
+                crumb_paths.push(acc.clone());
+            }
+        }
+        let crumbs: Vec<glint::files_ui::PathCrumb<'_>> = crumb_labels
+            .iter()
+            .zip(crumb_icons.iter())
+            .map(|(label, icon)| glint::files_ui::PathCrumb {
+                label: label.as_str(),
+                icon: *icon,
+            })
+            .collect();
+        let edit = self.bar_edit.as_ref().map(|edit| glint::files_ui::PathEdit {
+            text: edit.text.as_str(),
+            placeholder: if edit.mode == EditMode::Path {
+                "Go to a folder…"
+            } else {
+                "Filter this folder…"
+            },
+            icon: if edit.mode == EditMode::Path {
+                "folder_open"
+            } else {
+                "search"
+            },
+            caret_visible: widgets::caret_blink_visible(self.caret_elapsed),
+            cursor: edit.text.len(),
+            anchor: edit.text.len(),
+        });
+        let hovered = crumb_paths
+            .iter()
+            .position(|path| self.hover.as_ref() == Some(&Hit::Crumb(path.clone())));
+        let pressed = crumb_paths
+            .iter()
+            .position(|path| self.pressed.as_ref() == Some(&Hit::Crumb(path.clone())));
+        let drop_target = drop_path
+            .as_ref()
+            .and_then(|path| crumb_paths.iter().position(|p| p == path));
+        let input = glint::files_ui::PathBarInput {
+            crumbs: if edit.is_some() || filter_query.is_some() { &[] } else { &crumbs },
+            edit,
+            filter: if self.bar_edit.is_none() {
+                filter_query.as_deref()
+            } else {
+                None
+            },
+            admin: as_admin,
+            drop_target,
+            clear_hover: av(hover_anim, &Hit::EditClear),
+            scroll: self.path_scroll,
+            follow_end: self.path_scroll_follow_end,
+            hover: hovered,
+            press: pressed,
+            scroll_hover: self.hover == Some(Hit::PathScrollbar),
+            scroll_press: self.drag.is_some() && self.path_scroll_drag.is_some(),
+        };
+        let painted = glint::files_ui::paint_path_bar(scene, rect, &input, &style);
+        layout.path_max_scroll = painted.max_scroll;
+        layout.path_scroll_metrics = painted.scrollbar;
+        if let Some(clear) = painted.clear {
+            regions.push((clear, Hit::EditClear));
+        }
+        for (rect, path) in painted
+            .clipped_crumbs
+            .iter()
+            .zip(crumb_paths.iter())
+        {
+            if rect.w > 0.0 {
+                regions.push((*rect, Hit::Crumb(path.clone())));
+            }
+        }
+        if let Some(metrics) = painted.scrollbar {
+            regions.push((metrics.track, Hit::PathScrollbar));
         }
         let _ = press_anim;
     }
@@ -353,36 +152,17 @@ impl FilesWindow {
         look: &LookConfig,
         theme: &ThemePalette,
         layout: &mut LayoutInfo,
-        suppress_text: bool,
+        is_drawer: bool,
         hover_anim: &HashMap<Hit, f32>,
         press_anim: &HashMap<Hit, f32>,
-    ) {
+    ) -> Option<(f32, f32)> {
+        let style = files_ui_style(theme, look, self.target.logical_w as f32);
+        let dp = |v: f32| style.dp(v);
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
-        let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(self.target.logical_w as f32 / 540.);
-        let dp = |v: f32| v * scale;
-        let rgb = |v: [u8; 3]| {
-            [
-                v[0] as f32 / 255.,
-                v[1] as f32 / 255.,
-                v[2] as f32 / 255.,
-                1.,
-            ]
-        };
-        let ink = rgb(theme.on_surface);
-        let dim = rgb(theme.on_surface_variant);
-        let accent = rgb(theme.primary);
-        let accent_container = rgb(theme.primary_container);
-        let on_accent_container = rgb(theme.on_primary_container);
-        let high = rgb(theme.surface_container_high);
-        let highest = rgb(theme.surface_container_highest);
-        let alpha = look.files_background_alpha();
-        let panel_fill = with_alpha(rgb(theme.surface_container), (alpha * 0.88).clamp(0.25, 1.0));
         if sheet.w <= 1.0 || sheet.h <= 1.0 {
-            return;
+            return None;
         }
-        scene.round_rect(sheet.x, sheet.y, sheet.w, sheet.h, dp(24.), panel_fill);
         regions.push((sheet, Hit::SidebarBackground));
-
         let places: Vec<(String, &'static str, PathBuf)> = self
             .places
             .iter()
@@ -405,7 +185,7 @@ impl FilesWindow {
             .iter()
             .map(|(label, path)| (label.clone(), "lan", path.clone()))
             .collect();
-        let sections: [(&str, Vec<(String, &'static str, PathBuf)>, &str); 4] = [
+        let sec_data: [(&str, Vec<(String, &'static str, PathBuf)>, &str); 4] = [
             ("Places", places, "No places"),
             ("Bookmarks", bookmark_rows, "No bookmarks"),
             ("Mounts", mount_rows, "No mounted drives"),
@@ -416,196 +196,113 @@ impl FilesWindow {
             .as_ref()
             .and_then(|_| self.hover.as_ref())
             .and_then(|hit| self.drop_target_for_hit(Some(hit)));
-        let current = self.current_path();
-        let hover = self.hover.clone();
-        let pressed = self.pressed.clone();
-        let mut y = sheet.y + dp(8.) - self.sidebar_scroll;
-        let clip_top = sheet.y;
-        let clip_bottom = sheet.bottom();
-        let row_h = dp(38.);
-        let heading_h = dp(26.);
-        for (section_index, (title, rows, empty_text)) in sections.iter().enumerate() {
-            let heading_rect = Rect {
-                x: sheet.x + dp(6.),
-                y,
-                w: (sheet.w - dp(12.)).max(0.0),
-                h: heading_h,
-            };
-            let visible = heading_rect.y >= clip_top - 0.01 && heading_rect.bottom() <= clip_bottom + 0.01;
-            if visible {
-                let hit = Hit::Section(section_index);
-                let h = av(hover_anim, &hit);
-                if h > 0.01 && !suppress_text {
-                    scene.round_rect(
-                        heading_rect.x,
-                        heading_rect.y,
-                        heading_rect.w,
-                        heading_rect.h,
-                        dp(10.),
-                        with_alpha(highest, 0.5 * h),
-                    );
-                }
-                if !suppress_text {
-                    scene.text_anchored(
-                        heading_rect.x + dp(10.),
-                        icon_vcenter(heading_rect.cy(), dp(13.)),
-                        if self.sections_open[section_index] {
-                            "expand_more"
-                        } else {
-                            "chevron_right"
-                        },
-                        dp(13.),
-                        400,
-                        dim,
-                        FontFamily::Icons,
-                        TextAnchor::Center,
-                    );
-                    let size = dp(12.);
-                    let text = ellipsize(title, heading_rect.w - dp(36.), size);
-                    scene.text(
-                        heading_rect.x + dp(26.),
-                        text_vcenter(heading_rect.cy(), size),
-                        text,
-                        size,
-                        600,
-                        dim,
-                        FontFamily::Sans,
-                    );
-                }
-                regions.push((heading_rect, Hit::Section(section_index)));
+        let current = self.current_path().to_path_buf();
+        let row_h = dp(42.0);
+        let heading_h = dp(28.0);
+        let section_body_h: [f32; 4] = std::array::from_fn(|index| {
+            sidebar_section_body_height(
+                sec_data[index].1.len(),
+                row_h,
+                dp(6.0),
+                dp(26.0),
+                &self.sections_open[index],
+            )
+        });
+        let section_revealed: [bool; 4] = std::array::from_fn(|index| {
+            let tween = &self.sections_open[index];
+            tween.is_open() && !tween.is_animating()
+        });
+        // Probe the active row target so the gliding pill sits behind rows.
+        let top = sheet.y + dp(6.0) - self.sidebar_scroll;
+        let mut active_target: Option<(f32, f32)> = None;
+        let mut probe_y = top;
+        for (section_index, (_, rows, _)) in sec_data.iter().enumerate() {
+            probe_y += heading_h;
+            let body_top = probe_y;
+            probe_y += section_body_h[section_index];
+            if !section_revealed[section_index] || rows.is_empty() {
+                continue;
             }
+            let mut row_y = body_top;
+            for (_, _, path) in rows {
+                if *path == current {
+                    active_target = Some((row_y + dp(1.0), row_y + row_h - dp(1.0)));
+                }
+                row_y += row_h;
+            }
+        }
+        let mut row_storage: Vec<Vec<glint::files_ui::SidebarRow<'_>>> = Vec::new();
+        let mut paths_by_id: Vec<PathBuf> = Vec::new();
+        let mut y = top;
+        for (section_index, (_, rows, _)) in sec_data.iter().enumerate() {
+            let mut painted_rows = Vec::with_capacity(rows.len());
             y += heading_h;
-            let open = self.sections_open[section_index];
-            if !open {
-                continue;
-            }
-            if rows.is_empty() {
-                let hint_rect = Rect {
-                    x: sheet.x + dp(8.),
-                    y,
-                    w: (sheet.w - dp(16.)).max(0.0),
-                    h: dp(26.),
-                };
-                if hint_rect.y >= clip_top && hint_rect.bottom() <= clip_bottom && !suppress_text {
-                    let size = dp(11.5);
-                    let text = ellipsize(empty_text, hint_rect.w - dp(20.), size);
-                    scene.text(
-                        hint_rect.x + dp(22.),
-                        text_vcenter(hint_rect.y + dp(14.), size),
-                        text,
-                        size,
-                        450,
-                        with_alpha(dim, 0.7),
-                        FontFamily::Sans,
-                    );
-                }
-                y += dp(26.);
-                continue;
-            }
-            for (label, glyph_name, path) in rows {
-                let rect = Rect {
-                    x: sheet.x + dp(6.),
-                    y,
-                    w: (sheet.w - dp(12.)).max(0.0),
-                    h: row_h,
-                };
-                if rect.y >= clip_top - 0.01 && rect.bottom() <= clip_bottom + 0.01 {
+            if section_revealed[section_index] {
+                let mut row_y = y;
+                for (label, glyph_name, path) in rows {
+                    let rect_y = row_y;
+                    let id = paths_by_id.len();
+                    paths_by_id.push(path.clone());
                     let hit = Hit::Place(path.clone());
                     let active = *path == current;
-                    let sel_t = if active { 1.0 } else { 0.0 };
-                    if active {
-                        scene.round_rect(
-                            rect.x,
-                            rect.y + dp(1.),
-                            rect.w,
-                            rect.h - dp(2.),
-                            (rect.h - dp(2.)) * 0.5,
-                            with_alpha(accent_container, 0.95),
-                        );
-                    }
-                    let ht = av(hover_anim, &hit);
-                    if ht > 0.01 && !active {
-                        scene.round_rect(
-                            rect.x,
-                            rect.y + dp(1.),
-                            rect.w,
-                            rect.h - dp(2.),
-                            (rect.h - dp(2.)) * 0.5,
-                            with_alpha(highest, 0.6 * ht),
-                        );
-                    }
-                    let pt = av(press_anim, &hit);
-                    if pt > 0.01 {
-                        scene.round_rect(
-                            rect.x,
-                            rect.y + dp(1.),
-                            rect.w,
-                            rect.h - dp(2.),
-                            (rect.h - dp(2.)) * 0.5,
-                            with_alpha(accent, 0.16 * pt),
-                        );
-                    }
-                    if drop_target.as_ref() == Some(path) {
-                        scene.outlined_round_rect(
-                            rect.x,
-                            rect.y + dp(1.),
-                            rect.w,
-                            rect.h - dp(2.),
-                            (rect.h - dp(2.)) * 0.5,
-                            dp(2.),
-                            with_alpha(accent, 0.16),
-                            accent,
-                        );
-                    }
-                    if !suppress_text {
-                        let color = mix_rgb(if active { accent } else { dim }, on_accent_container, sel_t * 0.85);
-                        scene.text_anchored(
-                            rect.x + dp(24.),
-                            icon_vcenter(rect.cy(), dp(19.)),
-                            *glyph_name,
-                            dp(19.),
-                            400,
-                            color,
-                            FontFamily::Icons,
-                            TextAnchor::Center,
-                        );
-                        let text_size = dp(13.5);
-                        let text_color = mix_rgb(ink, on_accent_container, sel_t * 0.85);
-                        let text = ellipsize(label, rect.w - dp(52.), text_size);
-                        scene.text(
-                            rect.x + dp(42.),
-                            text_vcenter(rect.cy(), text_size),
-                            text,
-                            text_size,
-                            if active { 600 } else { 500 },
-                            text_color,
-                            FontFamily::Sans,
-                        );
-                    }
-                    regions.push((rect, hit));
+                    let lit =
+                        if self.sidebar_pill_alpha > 0.05 && self.sidebar_pill_init {
+                            let overlap_top = rect_y.max(self.sidebar_pill_top);
+                            let overlap_bot = (rect_y + row_h).min(self.sidebar_pill_bottom);
+                            ((overlap_bot - overlap_top) / row_h.max(1.0)).clamp(0.0, 1.0)
+                                * self.sidebar_pill_alpha
+                        } else if active {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                    painted_rows.push(glint::files_ui::SidebarRow {
+                        id,
+                        label: label.as_str(),
+                        icon: *glyph_name,
+                        lit,
+                        hover: av(hover_anim, &hit),
+                        press: av(press_anim, &hit),
+                        drop_target: drop_target.as_ref() == Some(path),
+                    });
+                    row_y += row_h;
                 }
-                y += row_h;
             }
-            y += dp(4.);
+            y += section_body_h[section_index];
+            row_storage.push(painted_rows);
         }
-        layout.sidebar_content_h = (y + self.sidebar_scroll - sheet.y).max(0.0);
-        if layout.sidebar_content_h > sheet.h + 1.0 {
-            let frac = (sheet.h / layout.sidebar_content_h).clamp(0.05, 1.0);
-            let thumb_h = (sheet.h * frac).max(dp(28.));
-            let max_scroll = layout.sidebar_content_h - sheet.h;
-            let t = (self.sidebar_scroll / max_scroll.max(0.0001)).clamp(0.0, 1.0);
-            let thumb_y = sheet.y + (sheet.h - thumb_h) * t;
-            scene.round_rect(
-                sheet.right() - dp(6.),
-                thumb_y,
-                dp(3.),
-                thumb_h,
-                dp(1.5),
-                with_alpha(dim, 0.4),
-            );
+        let sections: Vec<glint::files_ui::SidebarSection<'_>> = sec_data
+            .iter()
+            .enumerate()
+            .map(|(index, (title, _, empty))| glint::files_ui::SidebarSection {
+                id: index,
+                title,
+                rows: &row_storage[index],
+                empty_text: empty,
+                body_h: section_body_h[index],
+                revealed: section_revealed[index],
+                open_t: self.sections_open[index].eased(),
+            })
+            .collect();
+        let input = glint::files_ui::SidebarInput {
+            sections: &sections,
+            scroll_y: self.sidebar_scroll,
+            pill: (self.sidebar_pill_alpha > 0.01 && self.sidebar_pill_init).then_some((
+                self.sidebar_pill_top,
+                self.sidebar_pill_bottom,
+                self.sidebar_pill_alpha,
+            )),
+        };
+        let painted = glint::files_ui::paint_sidebar(scene, sheet, &input, &style, is_drawer);
+        for (id, rect) in painted.headings {
+            regions.push((rect, Hit::Section(id)));
         }
-        let _ = hover;
-        let _ = pressed;
-        let _ = high;
+        for (id, rect) in painted.rows {
+            if let Some(path) = paths_by_id.get(id) {
+                regions.push((rect, Hit::Place(path.clone())));
+            }
+        }
+        layout.sidebar_content_h = painted.content_h;
+        active_target
     }
 }

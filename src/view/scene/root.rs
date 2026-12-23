@@ -1,11 +1,39 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow top-level scene composition and rendering.
+//! FilesWindow top-level scene composition and layered overlay rendering.
 
-use crate::render::icon_vcenter;
 use super::*;
+use crate::render::icon_vcenter;
 
 impl FilesWindow {
-    pub fn scene(&mut self, theme: &ThemePalette, look: &LookConfig) -> Scene {
+
+    fn tooltip_label_for(&self, hit: &Hit) -> Option<&'static str> {
+        match hit {
+            Hit::SidebarToggle => Some("Sidebar (Ctrl+B)"),
+            Hit::Back => Some("Back"),
+            Hit::Forward => Some("Forward"),
+            Hit::Up => Some("Up"),
+            Hit::Preview => {
+                if self.prefs.preview {
+                    Some("Hide preview (Alt+P)")
+                } else {
+                    Some("Show preview (Alt+P)")
+                }
+            }
+            Hit::ViewMode => {
+                if self.prefs.grid {
+                    Some("Show as list (Ctrl+2)")
+                } else {
+                    Some("Show as grid (Ctrl+1)")
+                }
+            }
+            Hit::SortButton => Some("Sort"),
+            Hit::HeaderMore => Some("More"),
+            Hit::NewTab => Some("New tab (Ctrl+T)"),
+            _ => None,
+        }
+    }
+
+    pub fn scenes(&mut self, theme: &ThemePalette, look: &LookConfig) -> (Scene, Option<Scene>) {
         let rgb = |v: [u8; 3]| {
             [
                 v[0] as f32 / 255.,
@@ -22,19 +50,23 @@ impl FilesWindow {
         let h = self.target.logical_h as f32;
         let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(w / 540.);
         let dp = |v: f32| v * scale;
+        // Corner-scaled radius for card-sized radii (v >= 8), through the
+        // local scale so the narrow-window cap still applies.
+        let rad = |v: f32| if v >= 8.0 { dp(v) * look.corner_scale } else { dp(v) };
         let ink = rgb(theme.on_surface);
         let dim = rgb(theme.on_surface_variant);
         let accent = rgb(theme.primary);
         let accent_container = rgb(theme.primary_container);
         let on_accent_container = rgb(theme.on_primary_container);
-        let surface = rgb(theme.surface);
+        let error_container = rgb(theme.error_container);
+        let on_error_container = rgb(theme.on_error_container);
+        let lowest = rgb(theme.surface_container_lowest);
         let high = rgb(theme.surface_container_high);
         let highest = rgb(theme.surface_container_highest);
-        let error = rgb(theme.error);
+        let outline = rgb(theme.outline_variant);
         let secondary_container = rgb(theme.secondary_container);
-        let panel_alpha = (alpha * 0.62).clamp(0.12, 1.0);
-        let panel_fill = with_alpha(surface, panel_alpha);
-        let high_fill = with_alpha(high, (alpha * 0.85).clamp(0.28, 1.0));
+        let pane_fill = with_alpha(lowest, (alpha * 0.86).clamp(0.52, 0.96));
+        let high_fill = with_alpha(high, (alpha * 0.94).clamp(0.68, 1.0));
 
         let hover_anim = &self.hover_anim;
         let press_anim = &self.press_anim;
@@ -42,9 +74,13 @@ impl FilesWindow {
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
         let nav_path = self.current_path();
         let narrow = w < dp(700.);
-        let top_h = dp(58.);
-        let tab_h = dp(34.);
-        let dock_w = if narrow { 0.0 } else { self.dock_w.clamp(0.0, dp(240.)) };
+        let top_h = dp(HEADER_H);
+        let tab_h = dp(TAB_STRIP_H);
+        let dock_w = if narrow {
+            0.0
+        } else {
+            self.dock_w.clamp(0.0, dp(SIDEBAR_W))
+        };
         let drawer_w = if narrow && self.drawer_open {
             self.dock_w.clamp(0.0, w * 0.82)
         } else {
@@ -58,17 +94,19 @@ impl FilesWindow {
             dock_w.max(dp(12.))
         };
         let content_right = w - dp(12.) - preview_w;
-        let content_y = top_h + tab_h + dp(4.);
-        let content_bottom = h - chooser_h - dp(10.);
+        // Administrator banner strip (root instance only), between the tab
+        // strip and the content pane, like Nautilus's admin warning.
+        let banner_h = if self.admin { dp(30.) } else { 0.0 };
+        let content_y = top_h + tab_h + banner_h;
+        let content_bottom = h - chooser_h - dp(12.);
         let content = Rect {
             x: content_x,
             y: content_y,
             w: (content_right - content_x).max(dp(80.)),
             h: (content_bottom - content_y).max(dp(60.)),
         };
-        let overlay_open = self.dialog.is_some() || self.menu.is_some();
         let drawer_overlay = narrow && drawer_w > 0.5;
-        let suppress_content = overlay_open || drawer_overlay;
+        let overlay_open = self.dialog.is_some() || self.menu.is_some();
 
         let mut regions: Vec<(Rect, Hit)> = Vec::new();
         let mut visible_items: Vec<(usize, Rect)> = Vec::new();
@@ -99,9 +137,9 @@ impl FilesWindow {
                      text: &str,
                      width: f32,
                      color: [f32; 4],
-                     size_base: f32,
-                     weight: u16| {
-            let size = dp(size_base);
+                     role: TypeRole| {
+            let size = role_size(look, role);
+            let weight = role_weight(role);
             let fitted = ellipsize(text, width, size);
             scene.text(
                 x,
@@ -119,10 +157,10 @@ impl FilesWindow {
                            text: &str,
                            width: f32,
                            color: [f32; 4],
-                           size_base: f32,
-                           weight: u16,
+                           role: TypeRole,
                            family: FontFamily| {
-            let size = dp(size_base);
+            let size = role_size(look, role);
+            let weight = role_weight(role);
             let fitted = ellipsize(text, width, size);
             scene.text_anchored(
                 right,
@@ -135,73 +173,71 @@ impl FilesWindow {
                 TextAnchor::End,
             );
         };
-        let hover_fill_button = |scene: &mut Scene,
-                                 rect: Rect,
-                                 hit: &Hit,
-                                 active: bool,
-                                 enabled: bool,
-                                 regions: &mut Vec<(Rect, Hit)>| {
-            let radius = rect.h * 0.5;
-            if active {
-                rounded(
-                    scene,
-                    rect,
-                    radius,
-                    with_alpha(secondary_container, if enabled { 0.95 } else { 0.4 }),
-                );
-            }
-            let ht = av(hover_anim, hit);
-            if enabled && ht > 0.01 {
-                rounded(
-                    scene,
-                    rect,
-                    radius,
-                    with_alpha(highest, 0.9 * ht),
-                );
-            }
-            let pt = av(press_anim, hit);
-            if enabled && pt > 0.01 {
-                rounded(
-                    scene,
-                    rect,
-                    radius,
-                    with_alpha(theme_primary(theme), 0.35 * pt),
-                );
-            }
+
+        // Top header bar (64dp tall, matching Lumen: toggle, nav aligned with sidebar, path pill, 4 tools).
+        let cy = top_h * 0.5;
+        let btn = dp(38.);
+        let toolbar_style = glint::navigation::ToolbarStyle {
+            button_size: btn,
+            icon_size: dp(21.),
+            state_tint: ink,
+            active_fill: with_alpha(secondary_container, 0.95),
+            idle_ink: dim,
+            active_ink: accent,
+            disabled_ink: with_alpha(dim, 0.34),
+        };
+        let toolbar_btn = |scene: &mut Scene,
+                               rect: Rect,
+                               hit: &Hit,
+                               glyph: &'static str,
+                               active: bool,
+                               enabled: bool,
+                               regions: &mut Vec<(Rect, Hit)>| {
+            let button = glint::navigation::ToolbarButton {
+                icon: glyph,
+                label: "",
+                active,
+                disabled: !enabled,
+            };
+            glint::navigation::paint_toolbar_button_progress(
+                scene,
+                rect,
+                &button,
+                av(hover_anim, hit),
+                av(press_anim, hit),
+                &toolbar_style,
+            );
             if enabled {
                 regions.push((rect, hit.clone()));
             }
         };
-
-        // ---- Top bar
-        let cy = top_h * 0.5;
-        let btn = dp(38.);
         let toggle_rect = Rect {
             x: dp(12.),
             y: cy - btn * 0.5,
             w: btn,
             h: btn,
         };
-        hover_fill_button(
-            &mut scene,
-            toggle_rect,
-            &Hit::SidebarToggle,
-            if narrow { self.drawer_open } else { self.prefs.sidebar },
-            true,
-            &mut regions,
-        );
-        icon(
-            &mut scene,
-            toggle_rect.cx(),
-            toggle_rect.cy(),
-            "menu",
-            dp(21.),
-            if narrow && self.drawer_open {
-                accent
-            } else {
-                dim
-            },
-        );
+        let toggle_active = narrow && self.drawer_open;
+        {
+            // Menu toggle carries accent ink when the drawer is open.
+            let mut active_style = toolbar_style;
+            active_style.active_fill = [0.0; 4];
+            active_style.active_ink = accent;
+            glint::navigation::paint_toolbar_button_progress(
+                &mut scene,
+                toggle_rect,
+                &glint::navigation::ToolbarButton {
+                    icon: "menu",
+                    label: "",
+                    active: toggle_active,
+                    disabled: false,
+                },
+                av(hover_anim, &Hit::SidebarToggle),
+                av(press_anim, &Hit::SidebarToggle),
+                &active_style,
+            );
+            regions.push((toggle_rect, Hit::SidebarToggle));
+        }
         let nav_x = if !narrow && dock_w > dp(70.) {
             (dock_w - dp(10.) - (btn * 3.0 + dp(4.))).max(dp(56.))
         } else {
@@ -209,7 +245,11 @@ impl FilesWindow {
         };
         let mut nav_x_cur = nav_x;
         for (hit, glyph_name, enabled) in [
-            (Hit::Back, "arrow_back", self.active_tab().is_some_and(|tab| tab.current > 0)),
+            (
+                Hit::Back,
+                "arrow_back",
+                self.active_tab().is_some_and(|tab| tab.current > 0),
+            ),
             (
                 Hit::Forward,
                 "arrow_forward",
@@ -220,7 +260,9 @@ impl FilesWindow {
                 Hit::Up,
                 "arrow_upward",
                 self.active_tab().is_some_and(|tab| {
-                    tab.path().parent().is_some_and(|parent| parent != tab.path())
+                    tab.path()
+                        .parent()
+                        .is_some_and(|parent| parent != tab.path())
                 }),
             ),
         ] {
@@ -230,76 +272,64 @@ impl FilesWindow {
                 w: btn,
                 h: btn,
             };
-            hover_fill_button(&mut scene, rect, &hit, false, true, &mut regions);
-            icon(
-                &mut scene,
-                rect.cx(),
-                rect.cy(),
-                glyph_name,
-                dp(21.),
-                if enabled { dim } else { with_alpha(dim, 0.35) },
-            );
+            toolbar_btn(&mut scene, rect, &hit, glyph_name, false, enabled, &mut regions);
             nav_x_cur += btn + dp(2.);
         }
 
-        let has_selection = self
-            .active_tab()
-            .is_some_and(|tab| !tab.selected.is_empty());
-        let mut tools: Vec<(Hit, &'static str, bool, bool)> = Vec::new();
-        if narrow {
-            tools.push((
-                Hit::ViewMode,
-                if self.prefs.grid { "view_list" } else { "grid_view" },
-                self.prefs.grid,
-                true,
-            ));
-            tools.push((Hit::More, "more_vert", false, true));
+        let tools: Vec<(Hit, &'static str, bool, bool)> = if narrow {
+            vec![
+                (
+                    Hit::ViewMode,
+                    if self.prefs.grid {
+                        "view_list"
+                    } else {
+                        "grid_view"
+                    },
+                    self.prefs.grid,
+                    true,
+                ),
+                (Hit::HeaderMore, "more_vert", false, true),
+            ]
         } else {
-            tools.push((Hit::Preview, "preview", self.prefs.preview, true));
-            tools.push((
-                Hit::ViewMode,
-                if self.prefs.grid { "view_list" } else { "grid_view" },
-                self.prefs.grid,
-                true,
-            ));
-            tools.push((Hit::SortButton, "sort", false, true));
-            tools.push((Hit::Refresh, "refresh", false, true));
-            tools.push((Hit::Hidden, "visibility", self.prefs.hidden, true));
-            tools.push((Hit::NewFolder, "create_new_folder", false, !self.chooser));
-            tools.push((Hit::TrashSelected, "delete", false, has_selection));
-        }
+            vec![
+                (Hit::Preview, "preview", self.prefs.preview, true),
+                (
+                    Hit::ViewMode,
+                    if self.prefs.grid {
+                        "view_list"
+                    } else {
+                        "grid_view"
+                    },
+                    self.prefs.grid,
+                    true,
+                ),
+                (Hit::SortButton, "sort", false, true),
+                (Hit::HeaderMore, "more_vert", false, true),
+            ]
+        };
         let tool_gap = dp(2.);
         let tools_total = tools.len() as f32 * (btn + tool_gap) - tool_gap;
         let mut tools_x = (w - dp(12.) - tools_total).max(dp(60.));
         let tools_left = tools_x;
-        for (hit, glyph_name, active, enabled) in tools.iter() {
+        for (hit, glyph_name, active, enabled) in &tools {
             let rect = Rect {
                 x: tools_x,
                 y: cy - btn * 0.5,
                 w: btn,
                 h: btn,
             };
-            hover_fill_button(&mut scene, rect, hit, *active, *enabled, &mut regions);
-            if matches!(hit, Hit::More) {
+            toolbar_btn(&mut scene, rect, hit, glyph_name, *active, *enabled, &mut regions);
+            if matches!(hit, Hit::HeaderMore) {
                 layout.more = Some(rect);
             }
-            let color = if !*enabled {
-                with_alpha(dim, 0.35)
-            } else if *active {
-                accent
-            } else {
-                dim
-            };
-            icon(&mut scene, rect.cx(), rect.cy(), glyph_name, dp(21.), color);
             tools_x += btn + tool_gap;
         }
-        let _ = tools_left;
 
         let path_rect = Rect {
-            x: nav_x_cur + dp(4.),
-            y: cy - dp(20.),
-            w: (tools_left - dp(8.) - (nav_x_cur + dp(4.))).max(dp(48.)),
-            h: dp(40.),
+            x: nav_x_cur + dp(8.),
+            y: cy - dp(21.),
+            w: (tools_left - dp(10.) - (nav_x_cur + dp(8.))).max(dp(48.)),
+            h: dp(42.),
         };
         self.draw_path_bar(
             &mut scene,
@@ -308,154 +338,238 @@ impl FilesWindow {
             &nav_path,
             look,
             theme,
-            &hover_anim,
-            &press_anim,
+            hover_anim,
+            press_anim,
+            &mut layout,
         );
 
-        // ---- Tabs strip
+        // Animated navigation tab strip (44dp tall, 36dp pill chips).
         let tab_strip_x = content_x;
         let tab_strip_w = (w - dp(12.) - tab_strip_x).max(dp(80.));
-        let chip_h = dp(30.);
-        let chip_y = top_h + dp(1.);
-        let chip_gap = dp(5.);
+        let chip_h = dp(TAB_CHIP_H);
+        let chip_y = top_h + (tab_h - chip_h) * 0.5;
+        let chip_gap = dp(6.);
         let tab_count = self.tabs.len().max(1);
-        let available = (tab_strip_w - dp(38.)).max(dp(60.));
+        let available = (tab_strip_w - dp(42.)).max(dp(60.));
         let chip_base = ((available - chip_gap * (tab_count.saturating_sub(1)) as f32)
             / tab_count as f32)
-            .clamp(dp(46.), dp(190.));
+            .clamp(dp(48.), dp(210.));
         let mut chip_rects: Vec<Rect> = Vec::new();
         let mut cx = tab_strip_x;
-        for _index in 0..self.tabs.len() {
+        for tab in &self.tabs {
+            let enter = self
+                .tab_anims
+                .get(&tab.id)
+                .map(|a| ease_out_cubic(a.enter))
+                .unwrap_or(1.0);
+            let w_anim = (chip_base * enter).max(0.0);
             let rect = Rect {
                 x: cx,
                 y: chip_y,
-                w: chip_base.min(tab_strip_x + tab_strip_w - cx).max(0.0),
+                w: w_anim.min(tab_strip_x + tab_strip_w - cx).max(0.0),
                 h: chip_h,
             };
             chip_rects.push(rect);
-            cx += chip_base + chip_gap;
+            cx += w_anim + chip_gap * enter;
         }
         let active_chip = chip_rects.get(self.active).copied();
-        // Pill under the active chip uses the animated pill rect; chips draw
-        // their labels afterwards.
-        let mut tab_pill_rect = self.tab_pill;
-        if let Some(active_rect) = active_chip {
+        let tab_pill_rect = if let Some(active_rect) = active_chip {
             if !self.tab_pill_init {
-                tab_pill_rect = active_rect;
+                active_rect
+            } else {
+                self.tab_pill
+            }
+        } else {
+            self.tab_pill
+        };
+        rounded(&mut scene, tab_pill_rect, look.pill(chip_h), high_fill);
+        for closing in &self.closing_tabs {
+            let op = closing.keep.clamp(0.0, 1.0);
+            let cw = closing.w * op;
+            if cw > dp(8.) {
+                let rect = Rect {
+                    x: closing.x,
+                    y: chip_y,
+                    w: cw,
+                    h: chip_h,
+                };
+                rounded(&mut scene, rect, look.pill(chip_h), with_alpha(high, 0.4 * op));
+                if cw > dp(34.) {
+                    icon(
+                        &mut scene,
+                        rect.x + dp(18.),
+                        rect.cy(),
+                        closing.icon,
+                        dp(16.),
+                        with_alpha(dim, 0.5 * op),
+                    );
+                }
             }
         }
-        rounded(&mut scene, tab_pill_rect, chip_h * 0.5, high_fill);
         for (index, rect) in chip_rects.iter().enumerate() {
-            let hit = Hit::Tab(index);
-            let ht = av(hover_anim, &hit);
-            if index != self.active && ht > 0.01 && !suppress_content {
-                rounded(&mut scene, *rect, chip_h * 0.5, with_alpha(highest, 0.8 * ht));
+            if rect.w < dp(8.) {
+                continue;
             }
-            if !suppress_content {
-                let tab = &self.tabs[index];
-                let title = path_title(tab.path(), &self.home);
-                let title_width = (rect.w - dp(54.)).max(dp(10.));
-                label(
-                    &mut scene,
-                    rect.x + dp(26.),
-                    rect.cy(),
-                    &title,
-                    title_width,
-                    if index == self.active { ink } else { dim },
-                    12.5,
-                    if index == self.active { 600 } else { 500 },
-                );
+            let tab = &self.tabs[index];
+            let enter = self
+                .tab_anims
+                .get(&tab.id)
+                .map(|a| a.enter.clamp(0.0, 1.0))
+                .unwrap_or(1.0);
+            let hit = Hit::Tab(index);
+            let close_hit = Hit::TabClose(index);
+            // Hovering/interacting with the child close button must keep the
+            // parent tab's hover highlight stable instead of flickering off.
+            let ht = av(hover_anim, &hit)
+                .max(av(hover_anim, &close_hit))
+                .max(av(press_anim, &close_hit));
+            if index != self.active && ht > 0.01 {
+                let radius = look.pill(chip_h);
+                rounded(&mut scene, *rect, radius, with_alpha(ink, 0.08 * ht * enter));
+            }
+            let title = path_title(tab.path(), &self.home);
+            let is_active = index == self.active;
+            if rect.w > dp(32.) {
+                let icon_name = if tab.as_admin {
+                    "lock_open"
+                } else if tab.path() == Path::new("/") {
+                    "hard_drive"
+                } else if tab.path() == self.home {
+                    "home"
+                } else {
+                    "folder"
+                };
                 icon(
                     &mut scene,
-                    rect.x + dp(13.),
+                    rect.x + dp(17.),
                     rect.cy(),
-                    if tab.path() == Path::new("/") {
-                        "hard_drive"
-                    } else if tab.path() == self.home {
-                        "home"
-                    } else {
-                        "folder"
-                    },
-                    dp(16.),
-                    if index == self.active { accent } else { dim },
+                    icon_name,
+                    dp(17.),
+                    with_alpha(if is_active { accent } else { dim }, enter),
                 );
             }
+            if rect.w > dp(62.) {
+                let show_close = rect.w > dp(84.) && (is_active || ht > 0.05 || self.tabs.len() > 1);
+                let title_width = (rect.w - if show_close { dp(62.) } else { dp(40.) }).max(dp(10.));
+                label(
+                    &mut scene,
+                    rect.x + dp(31.),
+                    rect.cy(),
+                     &title,
+                     title_width,
+                     with_alpha(if is_active { ink } else { dim }, enter),
+                     TypeRole::LabelLarge,
+                 );
+            }
             regions.push((*rect, hit));
-            if rect.w > dp(72.) {
+            if rect.w > dp(84.) && (is_active || ht > 0.05 || self.tabs.len() > 1) {
                 let close_rect = Rect {
-                    x: rect.right() - dp(26.),
+                    x: rect.right() - dp(29.),
                     y: rect.y + (rect.h - dp(24.)) * 0.5,
                     w: dp(24.),
                     h: dp(24.),
                 };
                 let close_hit = Hit::TabClose(index);
                 let close_ht = av(hover_anim, &close_hit);
-                if close_ht > 0.01 && !suppress_content {
-                    rounded(&mut scene, close_rect, dp(12.), with_alpha(highest, 0.9 * close_ht));
-                }
-                if !suppress_content {
-                    icon(
+                if close_ht > 0.01 {
+                    rounded(
                         &mut scene,
-                        close_rect.cx(),
-                        close_rect.cy(),
-                        "close",
-                        dp(14.),
-                        dim,
+                        close_rect,
+                        look.pill(close_rect.h),
+                        with_alpha(highest, 0.9 * close_ht),
                     );
                 }
+                icon(
+                    &mut scene,
+                    close_rect.cx(),
+                    close_rect.cy(),
+                    "close",
+                    dp(15.),
+                    with_alpha(if is_active { dim } else { with_alpha(dim, 0.72) }, enter),
+                );
                 regions.push((close_rect, close_hit));
             }
         }
         let new_tab_rect = Rect {
-            x: (cx + dp(2.)).min(tab_strip_x + tab_strip_w - dp(28.)),
-            y: chip_y + dp(2.),
-            w: dp(26.),
-            h: dp(26.),
+            x: (cx + dp(2.)).min(tab_strip_x + tab_strip_w - dp(30.)),
+            y: chip_y + (chip_h - dp(28.)) * 0.5,
+            w: dp(28.),
+            h: dp(28.),
         };
         if self.chooser {
             layout.select_folder = Some(new_tab_rect);
         }
         let new_tab_hit = Hit::NewTab;
-        let nt_hover = av(hover_anim, &new_tab_hit);
-        if nt_hover > 0.01 && !suppress_content {
-            rounded(&mut scene, new_tab_rect, dp(13.), with_alpha(highest, 0.8 * nt_hover));
-        }
-        if !suppress_content {
+        toolbar_btn(
+            &mut scene,
+            new_tab_rect,
+            &new_tab_hit,
+            "add",
+            false,
+            true,
+            &mut regions,
+        );
+        layout.tabs = chip_rects;
+        let pill_target = active_chip.or(self.tab_pill_target);
+
+        // Administrator banner: persistent root signalling under the tabs.
+        if self.admin && banner_h > 0.0 {
+            let banner = Rect {
+                x: content_x,
+                y: top_h + tab_h,
+                w: (content_right - content_x).max(dp(80.)),
+                h: banner_h,
+            };
+            rounded(&mut scene, banner, look.pill(banner.h), with_alpha(error_container, 0.92));
             icon(
                 &mut scene,
-                new_tab_rect.cx(),
-                new_tab_rect.cy(),
-                "add",
-                dp(18.),
-                dim,
+                banner.x + dp(18.),
+                banner.cy(),
+                "shield_lock",
+                dp(16.),
+                on_error_container,
+            );
+            label(
+                &mut scene,
+                banner.x + dp(30.),
+                banner.cy(),
+                "Administrator mode — changes here apply as root",
+                (banner.w - dp(44.)).max(dp(60.)),
+                on_error_container,
+                TypeRole::LabelLarge,
             );
         }
-        regions.push((new_tab_rect, new_tab_hit));
-        layout.tabs = chip_rects;
-        let mut pill_target = self.tab_pill_target;
-        if let Some(active_rect) = active_chip {
-            pill_target = Some(active_rect);
-        }
 
-        // ---- Content pane and items
+        // Main floating content pane.
         if content.w > 0.0 && content.h > 0.0 {
-            rounded(&mut scene, content, dp(26.), panel_fill);
+            rounded(&mut scene, content, rad(24.), pane_fill);
+            scene.outlined_round_rect(
+                content.x,
+                content.y,
+                content.w,
+                content.h,
+                rad(24.),
+                1.0,
+                [0.0; 4],
+                with_alpha(outline, 0.16),
+            );
             regions.push((content, Hit::Background));
         }
-        let status_h = dp(30.);
-        let snack_reserved = if self.snack.is_some() { dp(44.) } else { 0.0 };
+        let status_h = dp(34.);
+        let snack_reserved = if self.snack.is_some() { dp(46.) } else { 0.0 };
         let mut max_scroll_out = 0.0f32;
-        let tabs_snapshot = self.active_tab();
-        if let Some(tab) = tabs_snapshot {
+        let mut content_scrollbar_metrics: Option<ScrollbarMetrics> = None;
+        if let Some(tab) = self.active_tab() {
             let entries = &tab.entries;
             let shown = &tab.shown;
-            let inner_x = content.x + dp(12.);
-            let inner_w = (content.w - dp(24.)).max(dp(60.));
-            let inner_right = inner_x + inner_w;
-            let view_top = content.y + dp(40.);
-            let view_bottom = (content.bottom() - status_h - snack_reserved - dp(2.)).max(view_top + 4.);
+            let push_x = tab.view_push;
+            let view_fade = tab.view_fade.clamp(0.0, 1.0);
+            let inner_x = content.x + dp(14.);
+            let inner_w = (content.w - dp(28.)).max(dp(60.));
+            let view_top = content.y + if self.prefs.grid { dp(14.) } else { dp(42.) };
+            let view_bottom =
+                (content.bottom() - status_h - snack_reserved - dp(2.)).max(view_top + 4.);
             let view_h = (view_bottom - view_top).max(1.);
-            let row_h = dp(ROW_H);
             let total_selected = tab.selected.clone();
             let drop_target = self.drag.as_ref().and_then(|_| {
                 self.hover
@@ -463,545 +577,423 @@ impl FilesWindow {
                     .and_then(|hit| self.drop_target_for_hit(Some(hit)))
             });
 
-            if self.prefs.grid {
-                let icon_px = dp(self.prefs.icon_size.clamp(32.0, 192.0));
-                let min_w = (icon_px + dp(44.)).max(icon_px * 1.55);
-                let cols = ((inner_w / min_w).floor() as usize).max(1);
-                let cell_w = inner_w / cols as f32;
-                let cell_h = icon_px + dp(56.);
-                let rows = (shown.len() + cols - 1) / cols;
-                let content_h = rows as f32 * cell_h;
-                let max_scroll = (content_h - view_h).max(0.0);
-                max_scroll_out = max_scroll;
-                layout.grid_cols = cols;
-                layout.cell_w = cell_w;
-                layout.cell_h = cell_h;
-                layout.row_h = cell_h;
-                layout.viewport = Rect {
-                    x: inner_x,
-                    y: view_top,
-                    w: inner_w,
-                    h: view_h,
-                };
-                let scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
-                for slot in 0..shown.len() {
-                    let i = shown[slot];
-                    let Some(entry) = entries.get(i) else {
-                        continue;
-                    };
-                    let col = slot % cols;
-                    let row = slot / cols;
-                    let cell = Rect {
-                        x: inner_x + col as f32 * cell_w,
-                        y: view_top + row as f32 * cell_h - scroll_y,
-                        w: cell_w,
-                        h: cell_h,
-                    };
-                    if cell.y < view_top - 0.01 || cell.bottom() > view_bottom + 0.01 {
-                        continue;
-                    }
-                    visible_items.push((slot, cell));
-                    let card = Rect {
-                        x: cell.x + dp(4.),
-                        y: cell.y + dp(3.),
-                        w: (cell.w - dp(8.)).max(0.0),
-                        h: (cell.h - dp(6.)).max(0.0),
-                    };
-                    let path = &entry.path;
-                    let sel_t = select_anim.get(path).copied().unwrap_or(if total_selected.contains(&slot) { 1.0 } else { 0.0 });
-                    let is_drop = drop_target.as_ref() == Some(&entry.path) && entry.folder;
-                    rounded(
-                        &mut scene,
-                        card,
-                        dp(18.),
-                        with_alpha(accent_container, 0.95 * sel_t),
-                    );
-                    if is_drop {
-                        scene.outlined_round_rect(
-                            card.x,
-                            card.y,
-                            card.w,
-                            card.h,
-                            dp(18.),
-                            dp(2.),
-                            with_alpha(accent, 0.18),
-                            accent,
-                        );
-                    }
-                    let hit = Hit::Row(slot);
-                    let ht = av(hover_anim, &hit);
-                    if ht > 0.01 {
-                        rounded(&mut scene, card, dp(18.), with_alpha(highest, 0.55 * ht));
-                    }
-                    let pt = av(press_anim, &hit);
-                    let glyph_size = icon_px * (1.0 - 0.08 * pt);
-                    let is_cut = self
-                        .clipboard
-                        .as_ref()
-                        .is_some_and(|clip| clip.cut && clip.paths.contains(&entry.path));
-                    let content_alpha = (if is_cut { 0.5 } else { 1.0 })
-                        * (if entry.name.starts_with('.') { 0.68 } else { 1.0 });
-                    let selected_color = mix_rgb(ink, on_accent_container, sel_t);
-                    let color = with_alpha(
-                        if entry.folder { accent } else { dim },
-                        content_alpha,
-                    );
-                    icon(
-                        &mut scene,
-                        cell.cx(),
-                        cell.y + dp(10.) + glyph_size * 0.5,
-                        glyph(category(entry)),
-                        glyph_size,
-                        if sel_t > 0.4 {
-                            with_alpha(selected_color, content_alpha)
-                        } else {
-                            color
-                        },
-                    );
-                    let renaming = self
-                        .rename
-                        .as_ref()
-                        .is_some_and(|edit| edit.index == slot);
-                    if !suppress_content && !renaming {
-                        let text_color = with_alpha(selected_color, content_alpha);
-                        let name = ellipsize(&entry.name, card.w - dp(12.), dp(12.5));
-                        scene.text_anchored(
-                            cell.cx(),
-                            text_vcenter(cell.bottom() - dp(17.), dp(12.5)),
-                            name,
-                            dp(12.5),
-                            if sel_t > 0.4 { 600 } else { 500 },
-                            text_color,
-                            FontFamily::Sans,
-                            TextAnchor::Center,
-                        );
-                    }
-                    if let Some(edit) = self.rename.as_ref().filter(|_| renaming && !suppress_content) {
-                        let edit_rect = Rect {
-                            x: card.x + dp(8.),
-                            y: cell.bottom() - dp(31.),
-                            w: (card.w - dp(16.)).max(dp(40.)),
-                            h: dp(25.),
-                        };
-                        scene.outlined_round_rect(
-                            edit_rect.x,
-                            edit_rect.y,
-                            edit_rect.w,
-                            edit_rect.h,
-                            dp(8.),
-                            dp(1.5),
-                            with_alpha(surface, 0.98),
-                            accent,
-                        );
-                        let font_size = dp(12.);
-                        let shown_text = ellipsize_left(&edit.text, edit_rect.w - dp(10.), font_size);
-                        scene.text_anchored(
-                            edit_rect.cx(),
-                            text_vcenter(edit_rect.cy(), font_size),
-                            shown_text,
-                            font_size,
-                            500,
-                            ink,
-                            FontFamily::Sans,
-                            TextAnchor::Center,
-                        );
-                        let _ = (edit, edit_rect);
-                    }
-                    regions.push((card, hit));
-                }
-                if shown.is_empty() && tab.pending.is_none() && tab.error.is_none() {
-                    if !suppress_content {
-                        icon(
-                            &mut scene,
-                            content.cx(),
-                            content.y + content.h * 0.42,
-                            if tab.query.is_empty() { "folder_open" } else { "search" },
-                            dp(52.),
-                            with_alpha(dim, 0.75),
-                        );
-                        label(
-                            &mut scene,
-                            content.cx() - dp(120.),
-                            content.y + content.h * 0.42 + dp(48.),
-                            if tab.query.is_empty() {
-                                "This folder is empty"
-                            } else {
-                                "No matching files"
-                            },
-                            dp(240.),
-                            dim,
-                            14.,
-                            500,
-                        );
-                    }
-                }
-            } else {
-                let show_modified = inner_w >= dp(520.);
-                let show_type = inner_w >= dp(300.);
-                let col_size = dp(80.).min(inner_w * 0.22);
-                let col_mod = if show_modified {
-                    dp(128.).min(inner_w * 0.24)
-                } else {
-                    0.0
-                };
-                let col_type = if show_type {
-                    dp(90.).min(inner_w * 0.2)
-                } else {
-                    0.0
-                };
-                let gap = dp(8.);
-                let size_right = inner_right;
-                let type_right = size_right - col_size - gap;
-                let mod_right = type_right - if show_type { col_type + gap } else { 0.0 };
-                let name_right = mod_right
-                    - if show_modified { col_mod + gap } else { 0.0 };
-                let text_x = inner_x + dp(38.);
-                let name_width = (name_right - text_x - dp(4.)).max(dp(30.));
-                let header_y = content.y + dp(4.);
-                let header_h = dp(34.);
-                let header_cy = header_y + header_h * 0.5;
-                let sort_keys: Vec<(&str, f32, f32, SortKey)> = {
-                    let mut cols = vec![
-                        ("Name", text_x, name_width, SortKey::Name),
-                        ("Size", size_right - dp(8.), col_size - dp(8.), SortKey::Size),
-                    ];
-                    if show_modified {
-                        cols.push((
-                            "Modified",
-                            mod_right - dp(8.),
-                            col_mod - dp(8.),
-                            SortKey::Modified,
-                        ));
-                    }
-                    if show_type {
-                        cols.push(("Type", type_right - dp(6.), col_type - dp(6.), SortKey::Kind));
-                    }
-                    cols
-                };
-                for (title, col_x, col_w, key) in sort_keys {
-                    let rect = Rect {
-                        x: col_x - dp(4.),
-                        y: header_y,
-                        w: (col_w + dp(8.)).max(dp(20.)),
-                        h: header_h,
-                    };
-                    let hit = Hit::Sort(key);
-                    let ht = av(hover_anim, &hit);
-                    if ht > 0.01 && !suppress_content {
-                        rounded(&mut scene, rect, dp(10.), with_alpha(highest, 0.5 * ht));
-                    }
-                    let active = self.prefs.sort_key == key;
-                    let arrow = if active {
-                        if self.prefs.sort_desc {
-                            " ↓"
-                        } else {
-                            " ↑"
-                        }
-                    } else {
-                        ""
-                    };
-                    let text = format!("{title}{arrow}");
-                    if key == SortKey::Size {
-                        label_right(
-                            &mut scene,
-                            col_x,
-                            header_cy,
-                            &text,
-                            col_w,
-                            if active { accent } else { dim },
-                            12.5,
-                            600,
-                            FontFamily::Sans,
-                        );
-                    } else {
-                        label(
-                            &mut scene,
-                            col_x,
-                            header_cy,
-                            &text,
-                            col_w,
-                            if active { accent } else { dim },
-                            12.5,
-                            600,
-                        );
-                    }
-                    regions.push((rect, hit));
-                }
-                let content_h = shown.len() as f32 * row_h;
-                let max_scroll = (content_h - view_h).max(0.0);
-                max_scroll_out = max_scroll;
-                layout.row_h = row_h;
-                layout.viewport = Rect {
-                    x: inner_x,
-                    y: view_top,
-                    w: inner_w,
-                    h: view_h,
-                };
-                let scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
-                for slot in 0..shown.len() {
-                    let i = shown[slot];
-                    let Some(entry) = entries.get(i) else {
-                        continue;
-                    };
-                    let row = Rect {
-                        x: content.x + dp(10.),
-                        y: view_top + slot as f32 * row_h - scroll_y,
-                        w: (content.w - dp(20.)).max(0.0),
-                        h: row_h,
-                    };
-                    if row.y < view_top - 0.01 || row.bottom() > view_bottom + 0.01 {
-                        continue;
-                    }
-                    visible_items.push((slot, row));
-                    let plate = Rect {
-                        x: row.x + dp(6.),
-                        y: row.y + dp(1.),
-                        w: (row.w - dp(12.)).max(0.0),
-                        h: (row_h - dp(2.)).max(0.0),
-                    };
-                    let path = &entry.path;
-                    let sel_t = select_anim.get(path).copied().unwrap_or(if total_selected.contains(&slot) { 1.0 } else { 0.0 });
-                    let is_drop = drop_target.as_ref() == Some(&entry.path) && entry.folder;
-                    let plate_y = plate.cy() - plate.h * (0.97 + 0.03 * sel_t) * 0.5;
-                    let plate_h = plate.h * (0.97 + 0.03 * sel_t);
-                    let draw_plate = Rect {
-                        x: plate.x,
-                        y: plate_y,
-                        w: plate.w,
-                        h: plate_h,
-                    };
-                    rounded(
-                        &mut scene,
-                        draw_plate,
-                        plate_h * 0.5,
-                        with_alpha(accent_container, 0.95 * sel_t),
-                    );
-                    if is_drop {
-                        scene.outlined_round_rect(
-                            draw_plate.x,
-                            draw_plate.y,
-                            draw_plate.w,
-                            draw_plate.h,
-                            plate_h * 0.5,
-                            dp(2.),
-                            with_alpha(accent, 0.16),
-                            accent,
-                        );
-                    }
-                    let hit = Hit::Row(slot);
-                    let ht = av(hover_anim, &hit);
-                    if ht > 0.01 {
-                        rounded(
-                            &mut scene,
-                            draw_plate,
-                            plate_h * 0.5,
-                            with_alpha(highest, 0.55 * ht),
-                        );
-                    }
-                    let pt = av(press_anim, &hit);
-                    if pt > 0.01 {
-                        rounded(
-                            &mut scene,
-                            draw_plate,
-                            plate_h * 0.5,
-                            with_alpha(accent, 0.12 * pt),
-                        );
-                    }
-                    let is_cut = self
-                        .clipboard
-                        .as_ref()
-                        .is_some_and(|clip| clip.cut && clip.paths.contains(&entry.path));
-                    let content_alpha = (if is_cut { 0.5 } else { 1.0 })
-                        * (if entry.name.starts_with('.') { 0.68 } else { 1.0 });
-                    let selected_color = mix_rgb(ink, on_accent_container, sel_t);
-                    let primary_color = with_alpha(selected_color, content_alpha);
-                    let dim_color = with_alpha(
-                        mix_rgb(dim, on_accent_container, sel_t),
-                        content_alpha,
-                    );
-                    let glyph_size = dp(21.);
-                    let glyph_x = content.x + dp(34.);
-                    icon(
-                        &mut scene,
-                        glyph_x,
-                        row.cy(),
-                        glyph(category(entry)),
-                        glyph_size,
-                        if entry.folder {
-                            with_alpha(accent, content_alpha)
-                        } else {
-                            dim_color
-                        },
-                    );
-                    if entry.symlink {
-                        icon(
-                            &mut scene,
-                            glyph_x + dp(9.),
-                            row.cy() + dp(9.),
-                            "link",
-                            dp(11.),
-                            dim_color,
-                        );
-                    }
-                    if !suppress_content {
-                        let renaming = self
-                            .rename
-                            .as_ref()
-                            .is_some_and(|edit| edit.index == slot);
-                        if !renaming {
-                            label(
-                                &mut scene,
-                                text_x,
-                                row.cy(),
-                                &entry.name,
-                                name_width,
-                                primary_color,
-                                14.,
-                                if sel_t > 0.5 { 500 } else { 450 },
-                            );
-                        }
-                        label_right(
-                            &mut scene,
-                            size_right - dp(8.),
-                            row.cy(),
-                            &entry.size,
-                            col_size - dp(8.),
-                            dim_color,
-                            13.,
-                            400,
-                            FontFamily::Mono,
-                        );
-                        if show_modified {
-                            label_right(
-                                &mut scene,
-                                mod_right - dp(8.),
-                                row.cy(),
-                                &entry.modified_text,
-                                col_mod - dp(8.),
-                                dim_color,
-                                12.5,
-                                400,
-                                FontFamily::Mono,
-                            );
-                        }
-                        if show_type {
-                            label(
-                                &mut scene,
-                                type_right - col_type + dp(2.),
-                                row.cy(),
-                                kind_label(category(entry)),
-                                col_type - dp(6.),
-                                dim_color,
-                                12.5,
-                                400,
-                            );
-                        }
-                    }
-                    if self.rename.as_ref().is_some_and(|edit| edit.index == slot) {
-                        if let Some(edit) = &self.rename {
-                            let edit_rect = Rect {
-                                x: text_x - dp(4.),
-                                y: row.cy() - dp(14.),
-                                w: (name_right - text_x + dp(4.)).max(dp(70.)),
-                                h: dp(28.),
-                            };
-                            scene.outlined_round_rect(
-                                edit_rect.x,
-                                edit_rect.y,
-                                edit_rect.w,
-                                edit_rect.h,
-                                dp(8.),
-                                dp(1.5),
-                                with_alpha(surface, 0.98),
-                                accent,
-                            );
-                            let font_size = dp(14.);
-                            let shown_text = ellipsize_left(
-                                &edit.text,
-                                edit_rect.w - dp(14.),
-                                font_size,
-                            );
-                            scene.text(
-                                edit_rect.x + dp(7.),
-                                text_vcenter(edit_rect.cy(), font_size),
-                                shown_text,
-                                font_size,
-                                500,
-                                ink,
-                                FontFamily::Sans,
-                            );
-                        }
-                    }
-                    regions.push((plate, hit));
-                }
-                if shown.is_empty() && tab.pending.is_none() && tab.error.is_none() {
-                    if !suppress_content {
-                        icon(
-                            &mut scene,
-                            content.cx(),
-                            content.y + content.h * 0.40,
-                            if tab.query.is_empty() { "folder_open" } else { "search" },
-                            dp(52.),
-                            with_alpha(dim, 0.75),
-                        );
-                        scene.text_anchored(
-                            content.cx(),
-                            text_vcenter(content.y + content.h * 0.40 + dp(48.), dp(14.)),
-                            if tab.query.is_empty() {
-                                "This folder is empty"
-                            } else {
-                                "No matching files"
-                            },
-                            dp(14.),
-                            500,
-                            dim,
-                            FontFamily::Sans,
-                            TextAnchor::Center,
-                        );
-                    }
-                }
-            }
-            // Loading / error states.
-            if tab.pending.is_some() && !suppress_content {
+            if tab.pending.is_some() && shown.is_empty() {
+                scene.loading_indicator(
+                    content.cx(),
+                    content.y + content.h * 0.44,
+                    dp(56.),
+                    self.loading_phase,
+                    accent,
+                    Some(with_alpha(accent_container, 0.85)),
+                );
+                let msg = "Loading…";
                 scene.text_anchored(
                     content.cx(),
-                    text_vcenter(content.y + content.h * 0.46, dp(14.)),
-                    "Loading…",
-                    dp(14.),
-                    500,
+                    text_vcenter(
+                        content.y + content.h * 0.44 + dp(46.),
+                        role_size(look, TypeRole::BodyMedium),
+                    ),
+                    msg,
+                    role_size(look, TypeRole::BodyMedium),
+                    role_weight(TypeRole::BodyMedium),
                     dim,
                     FontFamily::Sans,
                     TextAnchor::Center,
                 );
             } else if let Some(err) = &tab.error {
-                if !suppress_content {
-                    label(
-                        &mut scene,
-                        content.x + dp(20.),
-                        content.y + content.h * 0.46,
-                        err,
-                        content.w - dp(40.),
-                        error,
-                        14.,
-                        500,
+                let is_perm = matches!(err, FolderError::PermissionDenied { .. });
+                let (title_text, body_text, btn_label, btn_icon, btn_hit) = match err {
+                    FolderError::PermissionDenied { owner, message, .. } => (
+                        match owner {
+                            Some(name) => format!("This folder belongs to {name}"),
+                            None => "You can't open this folder".to_owned(),
+                        },
+                        message.clone(),
+                        "Open as administrator",
+                        "shield_lock",
+                        Hit::UnlockFolder,
+                    ),
+                    FolderError::Other(message) => (
+                        "This folder can't be opened".to_owned(),
+                        message.clone(),
+                        "Retry",
+                        "refresh",
+                        Hit::RetryFolder,
+                    ),
+                };
+                let cookie_sz = dp(92.);
+                let block_cx = content.cx();
+                let block_cy = content.y + content.h * 0.38;
+                let badge_fill = if is_perm {
+                    with_alpha(error_container, 0.92)
+                } else {
+                    with_alpha(high, 0.92)
+                };
+                let badge_ink = if is_perm { on_error_container } else { accent };
+                scene.material_shape(
+                    block_cx - cookie_sz * 0.5,
+                    block_cy - cookie_sz * 0.5 - dp(24.),
+                    cookie_sz,
+                    cookie_sz,
+                    MaterialShape::Cookie9Sided,
+                    badge_fill,
+                );
+                icon(
+                    &mut scene,
+                    block_cx,
+                    block_cy - dp(24.),
+                    if is_perm { "lock" } else { "folder_off" },
+                    dp(38.),
+                    badge_ink,
+                );
+                let title_y = block_cy + dp(38.);
+                scene.text_anchored(
+                    block_cx,
+                    text_vcenter(title_y, role_size(look, TypeRole::TitleMedium)),
+                    ellipsize(
+                        &title_text,
+                        content.w - dp(48.),
+                        role_size(look, TypeRole::TitleMedium),
+                    ),
+                    role_size(look, TypeRole::TitleMedium),
+                    role_weight(TypeRole::TitleMedium),
+                    ink,
+                    FontFamily::Sans,
+                    TextAnchor::Center,
+                );
+                let body_max_w = (content.w - dp(80.)).clamp(dp(180.), dp(380.));
+                let body_lines = wrap_text(
+                    &body_text,
+                    body_max_w,
+                    role_size(look, TypeRole::BodyMedium),
+                    3,
+                );
+                let mut by = title_y + dp(24.);
+                for line in &body_lines {
+                    scene.text_anchored(
+                        block_cx,
+                        text_vcenter(by, role_size(look, TypeRole::BodyMedium)),
+                        line,
+                        role_size(look, TypeRole::BodyMedium),
+                        role_weight(TypeRole::BodyMedium),
+                        dim,
+                        FontFamily::Sans,
+                        TextAnchor::Center,
                     );
+                    by += dp(18.);
+                }
+                // Centre the icon+label group in the pill. The text
+                // width must be the renderer's own estimate
+                // (glint `text_width`): the crude per-char estimate
+                // under-measured long labels, so the text overran the
+                // pill's right padding and the group sat left-heavy.
+                // 40dp M3 button height, 20dp side padding.
+                let label_size = role_size(look, TypeRole::LabelLarge);
+                let geom = pill_geometry(
+                    block_cx,
+                    dp(18.),
+                    dp(8.),
+                    glint::desktop_widgets::text_width(
+                        btn_label,
+                        label_size,
+                        role_weight(TypeRole::LabelLarge),
+                    ),
+                    dp(20.),
+                    dp(132.),
+                );
+                let btn_w = geom.btn_w;
+                let btn_h = dp(40.);
+                let btn_rect = Rect {
+                    x: block_cx - btn_w * 0.5,
+                    y: by + dp(12.),
+                    w: btn_w,
+                    h: btn_h,
+                };
+                rounded(
+                    &mut scene,
+                    btn_rect,
+                    look.pill(btn_h),
+                    if is_perm { accent_container } else { high_fill },
+                );
+                let ht = av(hover_anim, &btn_hit);
+                if ht > 0.01 {
+                    rounded(
+                        &mut scene,
+                        btn_rect,
+                        look.pill(btn_h),
+                        with_alpha(
+                            if is_perm { on_accent_container } else { ink },
+                            0.1 * ht,
+                        ),
+                    );
+                }
+                let pt = av(press_anim, &btn_hit);
+                if pt > 0.01 {
+                    rounded(
+                        &mut scene,
+                        btn_rect,
+                        look.pill(btn_h),
+                        with_alpha(accent, 0.16 * pt),
+                    );
+                }
+                let b_ink = if is_perm { on_accent_container } else { ink };
+                icon(
+                    &mut scene,
+                    geom.icon_cx,
+                    btn_rect.cy(),
+                    btn_icon,
+                    dp(18.),
+                    b_ink,
+                );
+                scene.text(
+                    geom.text_x,
+                    text_vcenter(btn_rect.cy(), role_size(look, TypeRole::LabelLarge)),
+                    btn_label,
+                    role_size(look, TypeRole::LabelLarge),
+                    role_weight(TypeRole::LabelLarge),
+                    b_ink,
+                    FontFamily::Sans,
+                );
+                regions.push((btn_rect, btn_hit));
+            } else if shown.is_empty() {
+                let title_text = if tab.query.is_empty() {
+                    "This folder is empty".to_owned()
+                } else {
+                    format!("Nothing matches “{}”", tab.query)
+                };
+                let body = if tab.query.is_empty() {
+                    "Drop files here, or right-click to make something."
+                } else {
+                    ""
+                };
+                glint::feedback::paint_empty_state(
+                    &mut scene,
+                    content,
+                    if tab.query.is_empty() { "folder_open" } else { "search" },
+                    &title_text,
+                    body,
+                    &glint::feedback::EmptyStateStyle {
+                        icon_size: dp(38.),
+                        title_size: role_size(look, TypeRole::TitleMedium),
+                        body_size: role_size(look, TypeRole::BodySmall),
+                        ink,
+                        dim,
+                    },
+                );
+            } else {
+                let style = files_ui_style(theme, look, w);
+                let viewport = Rect {
+                    x: inner_x,
+                    y: view_top,
+                    w: inner_w,
+                    h: view_h,
+                };
+                let grid_mode = self.prefs.grid;
+                let rename = self.rename.as_ref();
+                let caret_visible = widgets::caret_blink_visible(self.caret_elapsed);
+                let mut names = Vec::with_capacity(shown.len());
+                let mut sizes = Vec::with_capacity(shown.len());
+                let mut modifieds = Vec::with_capacity(shown.len());
+                let mut kinds = Vec::with_capacity(shown.len());
+                let mut meta: Vec<(usize, &'static str, glint::render::Rgba, f32, f32, f32, bool, bool, bool, bool)> =
+                    Vec::with_capacity(shown.len());
+                for slot in 0..shown.len() {
+                    let i = shown[slot];
+                    let Some(entry) = entries.get(i) else {
+                        names.push(String::new());
+                        sizes.push(String::new());
+                        modifieds.push(String::new());
+                        kinds.push(String::new());
+                        meta.push((slot, "", [0.0; 4], 0.0, 0.0, 0.0, false, false, false, false));
+                        continue;
+                    };
+                    names.push(entry.name.clone());
+                    sizes.push(entry.size.clone());
+                    modifieds.push(entry.modified_text.clone());
+                    let cat = category(entry);
+                    kinds.push(kind_label(cat).to_owned());
+                    let cat_color = match cat {
+                        Category::Folder | Category::Audio => accent,
+                        Category::Image | Category::Archive => rgb(theme.tertiary),
+                        Category::Video => rgb(theme.secondary),
+                        Category::Pdf => rgb(theme.error),
+                        Category::Text | Category::Other => dim,
+                    };
+                    let sel_t = select_anim
+                        .get(&entry.path)
+                        .copied()
+                        .unwrap_or(if total_selected.contains(&slot) { 1.0 } else { 0.0 });
+                    let hit = Hit::Row(slot);
+                    let ht = av(hover_anim, &hit);
+                    let pt = av(press_anim, &hit);
+                    let is_cut = self
+                        .clipboard
+                        .as_ref()
+                        .is_some_and(|clip| clip.cut && clip.paths.contains(&entry.path));
+                    let hidden = entry.name.starts_with('.');
+                    let is_drop = drop_target.as_ref() == Some(&entry.path) && entry.folder;
+                    let join_up = total_selected.contains(&slot)
+                        && slot > 0
+                        && total_selected.contains(&(slot - 1));
+                    let join_down = total_selected.contains(&slot)
+                        && slot + 1 < shown.len()
+                        && total_selected.contains(&(slot + 1));
+                    meta.push((
+                        slot,
+                        glyph(cat),
+                        cat_color,
+                        sel_t,
+                        ht,
+                        pt,
+                        is_cut,
+                        hidden,
+                        is_drop,
+                        entry.symlink,
+                    ));
+                    let _ = (join_up, join_down, entry.folder);
+                }
+                let items: Vec<glint::files_ui::FileItem<'_>> = meta
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, &(id, icon_glyph, cat_color, sel_t, hover, press, cut, hidden, drop, symlink))| {
+                        let entry = entries.get(shown.get(slot).copied().unwrap_or(usize::MAX));
+                        let join_up = total_selected.contains(&slot)
+                            && slot > 0
+                            && total_selected.contains(&(slot - 1));
+                        let join_down = total_selected.contains(&slot)
+                            && slot + 1 < shown.len()
+                            && total_selected.contains(&(slot + 1));
+                        let rename_edit = rename.filter(|edit| edit.index == slot).map(|edit| {
+                            glint::files_ui::FileItemEdit {
+                                text: edit.text.as_str(),
+                                cursor: edit.cursor,
+                                anchor: edit.sel_start.unwrap_or(edit.cursor),
+                                caret_visible,
+                            }
+                        });
+                        glint::files_ui::FileItem {
+                            id,
+                            name: names.get(slot).map_or("", String::as_str),
+                            icon: icon_glyph,
+                            category_color: cat_color,
+                            size: sizes.get(slot).map_or("", String::as_str),
+                            modified: modifieds.get(slot).map_or("", String::as_str),
+                            kind: kinds.get(slot).map_or("", String::as_str),
+                            sel_t,
+                            hover,
+                            press,
+                            cut,
+                            hidden,
+                            symlink,
+                            drop_target: drop && entry.is_some_and(|e| e.folder),
+                            join_up,
+                            join_down,
+                            rename: rename_edit,
+                        }
+                    })
+                    .collect();
+                let sort_key = match self.prefs.sort_key {
+                    SortKey::Name => glint::files_ui::FileSortKey::Name,
+                    SortKey::Size => glint::files_ui::FileSortKey::Size,
+                    SortKey::Modified => glint::files_ui::FileSortKey::Modified,
+                    SortKey::Kind => glint::files_ui::FileSortKey::Kind,
+                };
+                let sort_hover = self.hover.as_ref().and_then(|hit| match hit {
+                    Hit::Sort(SortKey::Name) => Some(0),
+                    Hit::Sort(SortKey::Size) => Some(1),
+                    Hit::Sort(SortKey::Modified) => Some(2),
+                    Hit::Sort(SortKey::Kind) => Some(3),
+                    _ => None,
+                });
+                let scrollbar_hover = self.hover == Some(Hit::ContentScrollbar)
+                    || self.scrollbar_drag.is_some();
+                let input = glint::files_ui::FileViewInput {
+                    items: &items,
+                    viewport,
+                    scroll_y: tab.scroll_y,
+                    push_x,
+                    view_fade,
+                    grid: grid_mode.then_some(glint::files_ui::GridSpec {
+                        icon_px: self.prefs.icon_size.clamp(32.0, 192.0),
+                    }),
+                    sort: glint::files_ui::FileSort {
+                        key: sort_key,
+                        desc: self.prefs.sort_desc,
+                    },
+                    sort_hover,
+                    scrollbar_hover,
+                    scrollbar_press: self.scrollbar_drag.is_some(),
+                };
+                let painted = if grid_mode {
+                    glint::files_ui::paint_file_grid(&mut scene, content, &input, &style)
+                } else {
+                    glint::files_ui::paint_file_list(&mut scene, content, &input, &style)
+                };
+                if grid_mode {
+                    layout.grid_cols = painted.grid_cols;
+                    layout.cell_w = painted.cell_w;
+                    layout.cell_h = painted.cell_h;
+                    layout.row_h = painted.cell_h;
+                } else {
+                    layout.row_h = painted.row_h;
+                }
+                layout.viewport = viewport;
+                max_scroll_out = painted.max_scroll;
+                content_scrollbar_metrics = painted.scrollbar;
+                for (id, rect) in painted.items {
+                    visible_items.push((id, rect));
+                    let hit_rect = if grid_mode {
+                        Rect {
+                            x: rect.x + dp(4.),
+                            y: rect.y + dp(3.),
+                            w: (rect.w - dp(8.)).max(0.0),
+                            h: (rect.h - dp(6.)).max(0.0),
+                        }
+                    } else {
+                        Rect {
+                            x: rect.x + dp(2.),
+                            y: rect.y + dp(1.),
+                            w: (rect.w - dp(4.)).max(0.0),
+                            h: (rect.h - dp(2.)).max(0.0),
+                        }
+                    };
+                    regions.push((hit_rect, Hit::Row(id)));
+                }
+                for (index, rect) in painted.headers {
+                    let key = match index {
+                        0 => SortKey::Name,
+                        1 => SortKey::Size,
+                        2 => SortKey::Modified,
+                        _ => SortKey::Kind,
+                    };
+                    regions.push((rect, Hit::Sort(key)));
                 }
             }
         }
 
-        // Status bar.
+        if let Some(metrics) = content_scrollbar_metrics {
+            regions.push((metrics.track, Hit::ContentScrollbar));
+        }
+        layout.scrollbar_metrics = content_scrollbar_metrics;
+
+        // Status bar inside the bottom of the content pane.
         if content.w > 0.0 && content.h > 0.0 {
-            let status_y = content.bottom() - status_h * 0.5 - dp(2.);
+            let status_y = content.bottom() - status_h * 0.5 - dp(1.);
             let status_text = if let Some(tab) = self.active_tab() {
-                if let Some(err) = &tab.error {
-                    err.clone()
-                } else if tab.pending.is_some() {
+                let admin_suffix = if tab.as_admin {
+                    " · As administrator"
+                } else {
+                    ""
+                };
+                if tab.pending.is_some() {
                     "Loading…".into()
+                } else if tab.error.is_some() {
+                    String::new()
                 } else if tab.shown.is_empty() {
                     if tab.query.is_empty() {
-                        "Empty folder".into()
+                        format!("0 items{admin_suffix}")
                     } else {
-                        "No matching files".into()
+                        format!("0 matches{admin_suffix}")
                     }
                 } else if !tab.selected.is_empty() {
                     let selected = tab.selected.len();
@@ -1015,79 +1007,97 @@ impl FilesWindow {
                         .sum();
                     if files_bytes > 0 {
                         format!(
-                            "{} of {} selected · {}",
-                            selected,
+                            "{selected} of {} selected · {}{admin_suffix}",
                             tab.shown.len(),
                             format_size(files_bytes)
                         )
                     } else {
-                        format!("{} of {} selected", selected, tab.shown.len())
+                        format!("{selected} of {} selected{admin_suffix}", tab.shown.len())
                     }
                 } else {
-                    format!("{} items", tab.shown.len())
+                    let n = tab.shown.len();
+                    format!(
+                        "{n} {}{admin_suffix}",
+                        if n == 1 { "item" } else { "items" }
+                    )
                 }
             } else {
                 String::new()
             };
-            let status_color = if self
-                .active_tab()
-                .is_some_and(|tab| tab.error.is_some())
-            {
-                error
-            } else {
-                dim
-            };
-            if !suppress_content {
-                label(
-                    &mut scene,
-                    content.x + dp(16.),
-                    status_y,
-                    &status_text,
-                    content.w - dp(32.),
-                    status_color,
-                    12.5,
-                    500,
-                );
-                if self.drag.is_some() {
-                    let count = self.drag.as_ref().map_or(0, |drag| drag.paths.len());
-                    let count_text = if count == 1 {
-                        " 1 item".to_owned()
+            label(
+                &mut scene,
+                content.x + dp(20.),
+                status_y,
+                &status_text,
+                content.w * 0.65,
+                dim,
+                TypeRole::LabelMedium,
+            );
+            if self.drag.is_some() {
+                let count = self.drag.as_ref().map_or(0, |drag| drag.paths.len());
+                let count_text = if count == 1 {
+                    " 1 item".to_owned()
+                } else {
+                    format!(" {count} items")
+                };
+                let drop_text = format!(
+                    "Drop to {}{count_text}",
+                    if self.modifiers_copy_hint() {
+                        "copy"
                     } else {
-                        format!(" {count} items")
-                    };
-                    let drop_text = format!(
-                        "Drop to {}{count_text}",
-                        if self.modifiers_copy_hint() { "copy" } else { "move" }
-                    );
-                    label_right(
-                        &mut scene,
-                        content.right() - dp(16.),
-                        status_y,
-                        &drop_text,
-                        content.w * 0.5,
-                        accent,
-                        12.5,
-                        500,
-                        FontFamily::Sans,
-                    );
-                }
+                        "move"
+                    }
+                );
+                label_right(
+                    &mut scene,
+                    content.right() - dp(20.),
+                    status_y,
+                    &drop_text,
+                    content.w * 0.45,
+                    accent,
+                    TypeRole::LabelMedium,
+                    FontFamily::Sans,
+                );
+            } else if let Some(free) = self.active_tab().and_then(|tab| tab.free_bytes) {
+                let free_text = format!("{} free", format_size(free));
+                label_right(
+                    &mut scene,
+                    content.right() - dp(20.),
+                    status_y,
+                    &free_text,
+                    content.w * 0.35,
+                    dim,
+                    TypeRole::LabelMedium,
+                    FontFamily::Sans,
+                );
             }
         }
 
-        // ---- Sidebar (wide sidebar here; narrow drawer is drawn after content)
+        // Wide sidebar (sits directly on the translucent frame).
         let sidebar_w = if narrow { drawer_w } else { dock_w };
         let sidebar_rect = Rect {
-            x: dp(8.),
-            y: top_h + dp(4.),
-            w: (sidebar_w - dp(16.)).max(0.0),
-            h: (h - top_h - dp(8.) - chooser_h - dp(10.)).max(40.),
+            x: dp(6.),
+            y: top_h + dp(2.),
+            w: (sidebar_w - dp(12.)).max(0.0),
+            h: (h - top_h - dp(6.) - chooser_h - dp(8.)).max(40.),
         };
         layout.sidebar = sidebar_rect;
+        let mut sidebar_target = self.sidebar_pill_target;
         if !narrow && sidebar_rect.w > 2.0 {
-            self.draw_sidebar(&mut scene, sidebar_rect, &mut regions, look, theme, &mut layout, suppress_content, &hover_anim, &press_anim);
+            sidebar_target = self.draw_sidebar(
+                &mut scene,
+                sidebar_rect,
+                &mut regions,
+                look,
+                theme,
+                &mut layout,
+                false,
+                hover_anim,
+                press_anim,
+            );
         }
 
-        // ---- Preview pane
+        // Preview pane.
         if preview_w > 1.0 && !narrow {
             let sheet_w = (preview_w - dp(12.)).max(0.0);
             let sheet = Rect {
@@ -1097,15 +1107,24 @@ impl FilesWindow {
                 h: (content_bottom - content_y).max(60.),
             };
             layout.preview = sheet;
-            self.draw_preview(&mut scene, sheet, &mut regions, look, theme, &mut layout, suppress_content, &hover_anim, &press_anim);
+            self.draw_preview(
+                &mut scene,
+                sheet,
+                &mut regions,
+                look,
+                theme,
+                &mut layout,
+                hover_anim,
+                press_anim,
+            );
         }
 
-        // ---- Snackbar (reserved strip above status bar)
+        // Snackbar inside the reserved strip above the status bar.
         if let Some(snack) = self.snack.as_ref().filter(|_| !drawer_overlay) {
             let snack_h = dp(40.);
             let snack_rect = Rect {
                 x: content.x + dp(14.),
-                y: content.bottom() - status_h - dp(46.) + dp(3.) + (1.0 - snack.opacity) * dp(14.),
+                y: content.bottom() - status_h - dp(44.) + (1.0 - snack.opacity) * dp(12.),
                 w: (content.w - dp(28.)).max(dp(60.)),
                 h: snack_h,
             };
@@ -1113,7 +1132,7 @@ impl FilesWindow {
             rounded(
                 &mut scene,
                 snack_rect,
-                snack_h * 0.5,
+                look.pill(snack_h),
                 with_alpha(highest_fill_or(highest, alpha), 0.97 * op),
             );
             let action_w = if snack.action.is_some() { dp(74.) } else { 0.0 };
@@ -1124,8 +1143,7 @@ impl FilesWindow {
                 &snack.message,
                 snack_rect.w - dp(28.) - action_w,
                 with_alpha(ink, op),
-                13.,
-                500,
+                TypeRole::BodyMedium,
             );
             if let Some(action) = &snack.action {
                 let act_rect = Rect {
@@ -1137,14 +1155,19 @@ impl FilesWindow {
                 let hit = Hit::SnackAction;
                 let ht = av(hover_anim, &hit);
                 if ht > 0.01 {
-                    rounded(&mut scene, act_rect, dp(16.), with_alpha(accent, 0.16 * ht * op));
+                    rounded(
+                        &mut scene,
+                        act_rect,
+                        look.pill(act_rect.h),
+                        with_alpha(accent, 0.16 * ht * op),
+                    );
                 }
                 scene.text_anchored(
                     act_rect.cx(),
-                    text_vcenter(act_rect.cy(), dp(13.)),
+                    text_vcenter(act_rect.cy(), role_size(look, TypeRole::LabelLarge)),
                     action,
-                    dp(13.),
-                    600,
+                    role_size(look, TypeRole::LabelLarge),
+                    role_weight(TypeRole::LabelLarge),
                     with_alpha(accent, op),
                     FontFamily::Sans,
                     TextAnchor::Center,
@@ -1153,7 +1176,7 @@ impl FilesWindow {
             }
         }
 
-        // ---- Chooser bar
+        // Chooser action bar.
         if self.chooser && !drawer_overlay {
             let bar = Rect {
                 x: dp(12.),
@@ -1162,21 +1185,15 @@ impl FilesWindow {
                 h: (chooser_h - dp(8.)).max(dp(40.)),
             };
             layout.chooser_rect = bar;
-            rounded(&mut scene, bar, dp(22.), high_fill);
+            rounded(&mut scene, bar, rad(22.), high_fill);
             regions.push((bar, Hit::DialogCard));
             let selection = self.selected_paths();
-            let (left_text, accept_enabled) = if selection.len() == 1 {
-                (
-                    format!("Selected: {}", path_title(&selection[0], &self.home)),
-                    true,
-                )
+            let left_text = if selection.len() == 1 {
+                format!("Selected: {}", path_title(&selection[0], &self.home))
             } else if selection.len() > 1 {
-                (format!("{} items selected", selection.len()), true)
+                format!("{} items selected", selection.len())
             } else {
-                (
-                    format!("Folder: {}", path_title(&self.current_path(), &self.home)),
-                    true,
-                )
+                format!("Folder: {}", path_title(&self.current_path(), &self.home))
             };
             let cancel_w = dp(76.);
             let folder_w = dp(126.);
@@ -1208,32 +1225,27 @@ impl FilesWindow {
                 &left_text,
                 (cancel_rect.x - bar.x - dp(28.)).max(dp(20.)),
                 ink,
-                13.,
-                500,
+                TypeRole::LabelLarge,
             );
             for (rect, hit, text, primary) in [
                 (cancel_rect, Hit::ChooserCancel, "Cancel", false),
                 (folder_rect, Hit::ChooserFolder, "Select folder", false),
                 (accept_rect, Hit::ChooserAccept, "Open", true),
             ] {
-                if primary && accept_enabled {
-                    rounded(&mut scene, rect, dp(16.), accent_container);
+                if primary {
+                    rounded(&mut scene, rect, look.pill(rect.h), accent_container);
                 }
                 let ht = av(hover_anim, &hit);
                 if ht > 0.01 {
-                    rounded(&mut scene, rect, dp(16.), with_alpha(highest, 0.7 * ht));
+                    rounded(&mut scene, rect, look.pill(rect.h), with_alpha(highest, 0.7 * ht));
                 }
                 scene.text_anchored(
                     rect.cx(),
-                    text_vcenter(rect.cy(), dp(13.)),
+                    text_vcenter(rect.cy(), role_size(look, TypeRole::LabelLarge)),
                     text,
-                    dp(13.),
-                    600,
-                    if primary && accept_enabled {
-                        on_accent_container
-                    } else {
-                        accent
-                    },
+                    role_size(look, TypeRole::LabelLarge),
+                    role_weight(TypeRole::LabelLarge),
+                    if primary { on_accent_container } else { accent },
                     FontFamily::Sans,
                     TextAnchor::Center,
                 );
@@ -1241,38 +1253,7 @@ impl FilesWindow {
             }
         }
 
-        // ---- Narration/hint for narrow drawer
-        if narrow && drawer_overlay {
-            let scrim = Rect {
-                x: 0.0,
-                y: top_h,
-                w,
-                h: (h - top_h).max(0.0),
-            };
-            let dim_t = (drawer_w / dp(SIDEBAR_W)).clamp(0.0, 1.0);
-            rounded(&mut scene, scrim, 0.0, [0.0, 0.0, 0.0, 0.32 * dim_t]);
-            regions.push((scrim, Hit::DrawerScrim));
-            let drawer_rect = Rect {
-                x: dp(8.),
-                y: top_h + dp(4.),
-                w: (drawer_w - dp(16.)).max(0.0),
-                h: (h - top_h - dp(8.) - chooser_h - dp(10.)).max(40.),
-            };
-            layout.sidebar = drawer_rect;
-            self.draw_sidebar(
-                &mut scene,
-                drawer_rect,
-                &mut regions,
-                look,
-                theme,
-                &mut layout,
-                false,
-                &hover_anim,
-                &press_anim,
-            );
-        }
-
-        // ---- Selection band
+        // Selection marquee band.
         if let Some(band) = &self.band {
             let x0 = band.from.0.min(band.to.0);
             let y0 = band.from.1.min(band.to.1);
@@ -1284,7 +1265,7 @@ impl FilesWindow {
                     y0,
                     x1 - x0,
                     y1 - y0,
-                    dp(8.),
+                    rad(8.),
                     1.0,
                     with_alpha(accent, 0.14),
                     with_alpha(accent, 0.55),
@@ -1292,27 +1273,56 @@ impl FilesWindow {
             }
         }
 
-        // ---- Dialog / menu overlays (suppress background text/images so they
-        // cannot paint over the overlay cards).
-        if overlay_open {
-            scene.texts.clear();
-            scene.images.clear();
-            let modal_t = self.modal_alpha.clamp(0.0, 1.0);
-            rounded(
-                &mut scene,
-                Rect { x: 0.0, y: 0.0, w, h },
-                0.0,
-                [0.0, 0.0, 0.0, 0.55 * modal_t],
-            );
-            let scrim_hit = if self.menu.is_some() {
-                Hit::MenuScrim
-            } else {
-                Hit::ModalScrim
-            };
-            regions.push((Rect { x: 0.0, y: 0.0, w, h }, scrim_hit));
+        // Separate overlay scene rendered via Renderer::render_layers so menus and
+        // dialogs sit cleanly over live text/images without wiping the base scene
+        // and without dimming the window on right-click.
+        let mut overlay: Option<Scene> = None;
+        let show_tooltip = !overlay_open
+            && !drawer_overlay
+            && self.tooltip_alpha > 0.02
+            && self.tooltip_hit.is_some();
+        if drawer_overlay || overlay_open || show_tooltip {
+            let mut ov = Scene::new([0.0; 4]);
+            if drawer_overlay {
+                let scrim = Rect {
+                    x: 0.0,
+                    y: top_h,
+                    w,
+                    h: (h - top_h).max(0.0),
+                };
+                let dim_t = (drawer_w / dp(SIDEBAR_W)).clamp(0.0, 1.0);
+                rounded(&mut ov, scrim, 0.0, [0.0, 0.0, 0.0, 0.34 * dim_t]);
+                regions.push((scrim, Hit::DrawerScrim));
+                let drawer_rect = Rect {
+                    x: 0.0,
+                    y: top_h + dp(4.),
+                    w: drawer_w.max(0.0),
+                    h: (h - top_h - dp(8.) - chooser_h - dp(6.)).max(40.),
+                };
+                layout.sidebar = drawer_rect;
+                sidebar_target = self.draw_sidebar(
+                    &mut ov,
+                    drawer_rect,
+                    &mut regions,
+                    look,
+                    theme,
+                    &mut layout,
+                    true,
+                    hover_anim,
+                    press_anim,
+                );
+            }
             if let Some(dialog) = &self.dialog {
+                let modal_t = self.modal_alpha.clamp(0.0, 1.0);
+                rounded(
+                    &mut ov,
+                    Rect { x: 0.0, y: 0.0, w, h },
+                    0.0,
+                    [0.0, 0.0, 0.0, 0.45 * modal_t],
+                );
+                regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::ModalScrim));
                 self.draw_dialog(
-                    &mut scene,
+                    &mut ov,
                     dialog,
                     w,
                     h,
@@ -1320,35 +1330,68 @@ impl FilesWindow {
                     look,
                     theme,
                     modal_t,
-                    &hover_anim,
-                    &press_anim,
+                    hover_anim,
+                    press_anim,
                 );
             }
-            if let Some(menu) = &self.menu {
-                self.draw_menu(
-                    &mut scene,
-                    menu,
-                    w,
-                    h,
-                    &mut regions,
-                    look,
-                    theme,
-                    modal_t,
-                    &hover_anim,
-                    &press_anim,
-                );
+            // When the native popup surface is live the menu paints
+            // there (compositor-flipped, frosted glass); the in-window
+            // paint below is the fallback for when popup creation
+            // failed.
+            if !self.menu_popup_active {
+                if let Some(menu) = &self.menu {
+                    regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::MenuScrim));
+                    self.draw_menu(
+                        &mut ov,
+                        menu,
+                        w,
+                        h,
+                        &mut regions,
+                        look,
+                        theme,
+                        self.menu_alpha.clamp(0.0, 1.0),
+                        hover_anim,
+                        press_anim,
+                    );
+                }
             }
+            if show_tooltip {
+                if let Some(tip_hit) = &self.tooltip_hit {
+                    if let (Some(text), Some(anchor_rect)) = (
+                        self.tooltip_label_for(tip_hit),
+                        regions
+                            .iter()
+                            .rev()
+                            .find(|(_, rh)| rh == tip_hit)
+                            .map(|(r, _)| *r),
+                    ) {
+                        let mut style = TooltipStyle::lucid(scale, scale);
+                        style.alpha = self.tooltip_alpha.clamp(0.0, 1.0);
+                        widgets::tooltip(
+                            &mut ov,
+                            Rect::new(0.0, 0.0, w, h),
+                            TooltipAnchor::Below {
+                                center_x: anchor_rect.cx(),
+                                top_y: anchor_rect.bottom() + dp(6.),
+                            },
+                            text,
+                            None,
+                            theme,
+                            style,
+                        );
+                    }
+                }
+            }
+            overlay = Some(ov);
         }
 
-        // Apply hovered/pressed regions in reverse draw order for pointer input.
-        // (Drawn overlays appended their regions after the background.)
         self.regions = regions;
         self.layout = layout;
         self.max_scroll = max_scroll_out;
         self.tab_pill_target = pill_target;
+        self.sidebar_pill_target = sidebar_target;
         self.visible_items = visible_items;
         self.dirty = false;
-        scene
+        (scene, overlay)
     }
-
 }
