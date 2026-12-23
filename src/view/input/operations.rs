@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Logical pixels kept clear around a popup card for its shadow falloff.
+const POPUP_MARGIN: f32 = 24.0;
+
 impl FilesWindow {
     pub fn show_snackbar(&mut self, message: String, action: Option<&str>) {
         self.snack = Some(Snack {
@@ -924,7 +927,11 @@ impl FilesWindow {
         let entries = self.popup_entries();
         let probe = glint::context_menu::ContextMenu::new(entries);
         let (w, h) = probe.measure(self.popup_scale(look), &self.popup_metrics());
-        Some(((menu.x, menu.y), (w, h)))
+        // Inset the card inside a larger surface so its shadow,
+        // and the rounded corners it falls off, are not clipped
+        // square by the surface edge.
+        let m = POPUP_MARGIN * self.popup_scale(look);
+        Some(((menu.x - m, menu.y - m), (w + 2.0 * m, h + 2.0 * m)))
     }
 
     fn sync_popup_menu(&mut self) {
@@ -998,7 +1005,13 @@ impl FilesWindow {
         popup.set_reduced_motion(self.reduced_motion);
         if !popup.is_open() {
             let (w, h) = popup.measure(scale, &metrics);
-            popup.open_at((0.0, 0.0), Rect::new(0.0, 0.0, w, h), scale, &metrics);
+            let m = POPUP_MARGIN * scale;
+            popup.open_at(
+                (m, m),
+                Rect::new(0.0, 0.0, w + 2.0 * m, h + 2.0 * m),
+                scale,
+                &metrics,
+            );
         }
         popup.advance(motion_dt(dt, self.motion_scale, self.reduced_motion));
         if let Some(entry) = hover_entry.or(focus_entry) {
@@ -1039,8 +1052,15 @@ impl FilesWindow {
                 }
                 self.dirty = true;
             }
+            PointerEventKind::Press { button, .. } if *button == BTN_RIGHT => {
+                self.close_menu();
+            }
             PointerEventKind::Press { button, .. } if *button == BTN_LEFT => {
-                self.popup_pressed = row;
+                if row.is_none() {
+                    self.close_menu();
+                } else {
+                    self.popup_pressed = row;
+                }
             }
             PointerEventKind::Release { button, .. } if *button == BTN_LEFT => {
                 if row.is_some() && row == self.popup_pressed {

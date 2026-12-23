@@ -782,6 +782,13 @@ impl FilesWindow {
                         return;
                     }
                 }
+                if self.menu.is_some()
+                    && !matches!(hit_click, Some(Hit::MenuCard | Hit::MenuRow(_)))
+                {
+                    self.close_menu();
+                    self.dirty = true;
+                    return;
+                }
                 if *button == BTN_MIDDLE {
                     if let Some(Hit::Tab(index)) = hit_click {
                         self.close_tab(index, out);

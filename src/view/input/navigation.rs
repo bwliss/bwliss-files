@@ -30,6 +30,7 @@ impl FilesWindow {
             let _ = tx.send(ops::load_folder_worker(&path));
         });
         tab.pending = Some(rx);
+        tab.loading_since = Some(Instant::now());
         tab.error = None;
         // In an administrator instance every tab is admin from the start;
         // the load result confirms it (its worker runs as root too).
@@ -104,8 +105,8 @@ impl FilesWindow {
         }
         if path_changed {
             self.reset_path_scroll();
+            self.load_tab(index, true);
         }
-        self.load_tab(index, true);
         let _ = out;
     }
 

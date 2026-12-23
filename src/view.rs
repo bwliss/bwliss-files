@@ -53,6 +53,7 @@ pub struct Tab {
     entries: Vec<Entry>,
     shown: Vec<usize>,
     pending: Option<Receiver<FolderLoadResult>>,
+    loading_since: Option<Instant>,
     error: Option<FolderError>,
     as_admin: bool,
     free_bytes: Option<u64>,
@@ -79,6 +80,7 @@ impl Tab {
             entries: Vec::new(),
             shown: Vec::new(),
             pending: None,
+            loading_since: None,
             error: None,
             as_admin: false,
             free_bytes: None,
@@ -738,6 +740,15 @@ pub fn apply_filter(tab: &mut Tab, prefs: &FilesPrefs) {
     tab.coasting = false;
 }
 
+/// Loading chrome is hidden for the first half second of a load: most
+/// folder reads finish well inside that and must not flash a spinner.
+pub fn tab_loading_visible(tab: &Tab) -> bool {
+    tab.pending.is_some()
+        && tab
+            .loading_since
+            .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
+}
+
 pub fn poll_tab(tab: &mut Tab, prefs: &FilesPrefs) -> bool {
     let Some(receiver) = &tab.pending else {
         return false;
@@ -746,6 +757,7 @@ pub fn poll_tab(tab: &mut Tab, prefs: &FilesPrefs) -> bool {
         Err(TryRecvError::Empty) => false,
         result => {
             tab.pending = None;
+            tab.loading_since = None;
             match result {
                 Ok(load) => {
                     if let Some(free) = load.free_bytes {

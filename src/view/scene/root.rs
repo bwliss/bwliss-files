@@ -444,9 +444,10 @@ impl FilesWindow {
                     rect.x + dp(17.),
                     rect.cy(),
                     icon_name,
-                    dp(17.),
+                    glint::navigation::hover_grown_icon_size(dp(17.), ht, 0.0),
                     with_alpha(if is_active { accent } else { dim }, enter),
                 );
+                scene.icon_fill(1.0);
             }
             if rect.w > dp(62.) {
                 let show_close = rect.w > dp(84.) && (is_active || ht > 0.05 || self.tabs.len() > 1);
@@ -484,9 +485,10 @@ impl FilesWindow {
                     close_rect.cx(),
                     close_rect.cy(),
                     "close",
-                    dp(15.),
+                    glint::navigation::hover_grown_icon_size(dp(15.), close_ht, 0.0),
                     with_alpha(if is_active { dim } else { with_alpha(dim, 0.72) }, enter),
                 );
+                scene.icon_fill(1.0);
                 regions.push((close_rect, close_hit));
             }
         }
@@ -529,6 +531,7 @@ impl FilesWindow {
                 dp(16.),
                 on_error_container,
             );
+            scene.icon_fill(1.0);
             label(
                 &mut scene,
                 banner.x + dp(30.),
@@ -578,6 +581,7 @@ impl FilesWindow {
             });
 
             if tab.pending.is_some() && shown.is_empty() {
+                if tab_loading_visible(tab) {
                 scene.loading_indicator(
                     content.cx(),
                     content.y + content.h * 0.44,
@@ -600,6 +604,7 @@ impl FilesWindow {
                     FontFamily::Sans,
                     TextAnchor::Center,
                 );
+                }
             } else if let Some(err) = &tab.error {
                 let is_perm = matches!(err, FolderError::PermissionDenied { .. });
                 let (title_text, body_text, btn_label, btn_icon, btn_hit) = match err {
@@ -646,6 +651,7 @@ impl FilesWindow {
                     dp(38.),
                     badge_ink,
                 );
+                scene.icon_fill(1.0);
                 let title_y = block_cy + dp(38.);
                 scene.text_anchored(
                     block_cx,
@@ -985,7 +991,7 @@ impl FilesWindow {
                 } else {
                     ""
                 };
-                if tab.pending.is_some() {
+                if tab_loading_visible(tab) {
                     "Loading…".into()
                 } else if tab.error.is_some() {
                     String::new()
