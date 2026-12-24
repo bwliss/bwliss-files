@@ -44,6 +44,66 @@ impl FilesWindow {
         }
     }
 
+    pub fn take_dnd_start(&mut self) -> Option<(u32, Vec<PathBuf>)> {
+        let start = self.dnd_start.take()?;
+        self.drag = None;
+        self.drag_candidate = None;
+        self.pressed = None;
+        self.hover = None;
+        self.dirty = true;
+        Some(start)
+    }
+
+    pub fn dnd_cancelled(&mut self) {
+        self.drag = None;
+        self.drag_candidate = None;
+        self.pressed = None;
+        self.hover = None;
+        self.dnd_hover = None;
+        self.dirty = true;
+    }
+
+    pub fn set_dnd_hover(&mut self, pos: Option<(f32, f32)>) {
+        self.dnd_hover = pos;
+        if let Some((px, py)) = pos {
+            self.pointer_pos = (px, py);
+            self.hover = self
+                .regions
+                .iter()
+                .rev()
+                .find(|(rect, _)| rect.contains(px, py))
+                .map(|(_, hit)| hit.clone());
+        } else {
+            self.hover = None;
+        }
+        self.dirty = true;
+    }
+
+    pub fn external_drop_target(&self) -> Option<PathBuf> {
+        if let Some(target) = self
+            .hover
+            .as_ref()
+            .and_then(|hit| self.drop_target_for_hit(Some(hit)))
+        {
+            return Some(target);
+        }
+        if self.in_trash_view() {
+            return None;
+        }
+        Some(self.current_path().to_path_buf())
+    }
+
+    pub fn dnd_finished_reload(&mut self, paths: &[PathBuf]) {
+        let mut dirs = BTreeSet::new();
+        for path in paths {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent.to_path_buf());
+            }
+        }
+        self.reload_dirs(&dirs);
+        self.dnd_cancelled();
+    }
+
     pub fn reload_dirs(&mut self, dirs: &BTreeSet<PathBuf>) {
         for index in 0..self.tabs.len() {
             if dirs.contains(self.tabs[index].path()) {

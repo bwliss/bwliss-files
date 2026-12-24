@@ -616,11 +616,13 @@ impl FilesWindow {
                 (content.bottom() - status_h - snack_reserved - dp(2.)).max(view_top + 4.);
             let view_h = (view_bottom - view_top).max(1.);
             let total_selected = tab.selected.clone();
-            let drop_target = self.drag.as_ref().and_then(|_| {
+            let drop_target = if self.drag.is_some() || self.dnd_hover.is_some() {
                 self.hover
                     .as_ref()
                     .and_then(|hit| self.drop_target_for_hit(Some(hit)))
-            });
+            } else {
+                None
+            };
 
             if tab.pending.is_some() && shown.is_empty() {
                 if tab_loading_visible(tab) {
@@ -1129,12 +1131,11 @@ impl FilesWindow {
                 dim,
                 TypeRole::LabelMedium,
             );
-            if self.drag.is_some() {
-                let count = self.drag.as_ref().map_or(0, |drag| drag.paths.len());
-                let count_text = if count == 1 {
-                    " 1 item".to_owned()
-                } else {
-                    format!(" {count} items")
+            if self.drag.is_some() || self.dnd_hover.is_some() {
+                let count_text = match &self.drag {
+                    Some(drag) if drag.paths.len() == 1 => " 1 item".to_owned(),
+                    Some(drag) => format!(" {} items", drag.paths.len()),
+                    None => String::new(),
                 };
                 let drop_text = format!(
                     "Drop to {}{count_text}",

@@ -9,7 +9,10 @@ use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use configure_system::{look::LookConfig, preferences::Preferences};
 use glint::render::Rect;
-use glint::render::{self, RenderOutcome, Renderer, Scene, SurfaceTarget};
+use glint::render::{
+    self, icon_vcenter, text_vcenter, FontFamily, RenderOutcome, Renderer, Scene, SurfaceTarget,
+    TextAnchor,
+};
 use glint::theme::ThemePalette;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
@@ -17,6 +20,12 @@ use raw_window_handle::{
 use smithay_client_toolkit::{
     activation::{ActivationHandler, ActivationState, RequestData},
     compositor::{CompositorHandler, CompositorState},
+    data_device_manager::{
+        data_device::{DataDevice, DataDeviceHandler},
+        data_offer::{DataOfferHandler, DragOffer},
+        data_source::{DataSourceHandler, DragSource},
+        DataDeviceManagerState, WritePipe,
+    },
     delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -35,6 +44,8 @@ use smithay_client_toolkit::{
         WaylandSurface,
     },
 };
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::{
     error::Error,
     fs,
@@ -45,10 +56,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use view::FilesWindow;
+use view::{FilesWindow, Outcome, TransferKind};
 use wayland_client::{
     globals::registry_queue_init,
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
+    protocol::{
+        wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
+        wl_data_source::WlDataSource, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
+    },
     Connection, Proxy, QueueHandle,
 };
 use wayland_protocols::xdg::shell::client::xdg_positioner;
@@ -160,6 +174,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let compositor_state = CompositorState::bind(&globals, &qh)?;
     let xdg_shell = XdgShell::bind(&globals, &qh)?;
     let seat_state = SeatState::new(&globals, &qh);
+    let data_device_manager = DataDeviceManagerState::bind(&globals, &qh)?;
     let output = OutputState::new(&globals, &qh);
     let registry = RegistryState::new(&globals);
     let activation = ActivationState::bind(&globals, &qh).ok();
@@ -172,6 +187,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         compositor_state,
         xdg_shell,
         seat_state,
+        data_device_manager,
+        data_device: None,
+        drag_sources: Vec::new(),
+        dnd_drop_rx: None,
+        dnd_pending_offer: None,
+        press_serial: None,
         output,
         registry,
         activation,
@@ -300,6 +321,154 @@ fn same_except_corner(a: &LookConfig, b: &LookConfig) -> bool {
 }
 
 /// A native `xdg_popup` surface hosting the Files context menu.
+struct FileDragSource {
+    source: DragSource,
+    paths: Vec<PathBuf>,
+    action: DndAction,
+    dropped: bool,
+    _icon_surface: Option<wl_surface::WlSurface>,
+    _icon_target: Option<SurfaceTarget>,
+}
+
+const DRAG_ICON_W: u32 = 76;
+const DRAG_ICON_H: u32 = 76;
+
+fn drag_icon_scene(theme: &ThemePalette, look: &LookConfig, paths: &[PathBuf]) -> Scene {
+    let mut scene = Scene::new([0.0; 4]);
+    let rgb = |c: [u8; 3]| {
+        [
+            c[0] as f32 / 255.0,
+            c[1] as f32 / 255.0,
+            c[2] as f32 / 255.0,
+            1.0,
+        ]
+    };
+    let mut surface_high = rgb(theme.surface_container_high);
+    surface_high[3] = 0.94;
+    let mut outline = rgb(theme.outline_variant);
+    outline[3] = 0.55;
+    let accent = rgb(theme.primary);
+    let on_accent = rgb(theme.on_primary);
+    let radius = 22.0 * look.corner_scale.max(0.5);
+    let card = (4.0, 4.0, 68.0, 68.0);
+    scene.soft_shadow_round_rect(
+        card.0,
+        card.1 + 4.0,
+        card.2,
+        card.3,
+        radius,
+        8.0,
+        [0.0, 0.0, 0.0, 0.28],
+    );
+    scene.round_rect(card.0, card.1, card.2, card.3, radius, surface_high);
+    scene.outlined_round_rect(
+        card.0, card.1, card.2, card.3, radius, 1.5, [0.0; 4], outline,
+    );
+    let glyph = if paths.len() > 1 {
+        "description"
+    } else if let Some(path) = paths.first() {
+        if path.is_dir() {
+            ops::glyph(ops::Category::Folder)
+        } else {
+            ops::glyph(ops::category_for_path(path))
+        }
+    } else {
+        "description"
+    };
+    scene.text_anchored(
+        card.0 + card.2 * 0.5,
+        icon_vcenter(card.1 + card.3 * 0.5, 38.0),
+        glyph,
+        38.0,
+        400,
+        accent,
+        FontFamily::Icons,
+        TextAnchor::Center,
+    );
+    scene.icon_fill(1.0);
+    if paths.len() > 1 {
+        let count = format!("{}", paths.len().min(99));
+        let badge = 22.0;
+        let bx = card.0 + card.2 - badge + 2.0;
+        let by = card.1 + card.3 - badge + 2.0;
+        scene.round_rect(bx, by, badge, badge, badge * 0.5, accent);
+        scene.text_anchored(
+            bx + badge * 0.5,
+            text_vcenter(by + badge * 0.5, 11.0),
+            &count,
+            11.0,
+            700,
+            on_accent,
+            FontFamily::Sans,
+            TextAnchor::Center,
+        );
+    }
+    scene
+}
+
+fn decode_uri_path(raw: &str) -> PathBuf {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let path = if let Some(rest) = line.strip_prefix("file://") {
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            Some(decode_uri_path(rest))
+        } else if line.starts_with('/') {
+            Some(PathBuf::from(line))
+        } else {
+            None
+        };
+        if let Some(path) = path {
+            if path.is_absolute() {
+                paths.push(path);
+            }
+        }
+        if paths.len() >= 256 {
+            break;
+        }
+    }
+    paths
+}
+
+fn file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 struct PopupSurface {
     popup: Popup,
     target: Option<SurfaceTarget>,
@@ -318,6 +487,12 @@ struct App {
     compositor_state: CompositorState,
     xdg_shell: XdgShell,
     seat_state: SeatState,
+    data_device_manager: DataDeviceManagerState,
+    data_device: Option<DataDevice>,
+    drag_sources: Vec<FileDragSource>,
+    dnd_drop_rx: Option<(Receiver<String>, PathBuf, bool)>,
+    dnd_pending_offer: Option<DragOffer>,
+    press_serial: Option<u32>,
     output: OutputState,
     registry: RegistryState,
     activation: Option<ActivationState>,
@@ -490,6 +665,163 @@ impl App {
         want_more
     }
 
+    fn create_drag_icon(&mut self) -> Option<(wl_surface::WlSurface, SurfaceTarget)> {
+        let paths = self.files.as_ref()?.selected_paths();
+        if paths.is_empty() {
+            return None;
+        }
+        let surface = self.compositor_state.create_surface(&self.qh);
+        let (display, handle) = raw_handles(&self.conn, &surface);
+        let wgpu_surface = self.renderer.create_surface(display, handle).ok()?;
+        let _ = self.renderer.ensure_adapter_for_surface(&wgpu_surface);
+        let mut target = self
+            .renderer
+            .create_target(wgpu_surface, true, DRAG_ICON_W, DRAG_ICON_H, 1.0)
+            .ok()?;
+        let theme = self.theme.with_accent_punch(self.look.accent_punch);
+        let scene = drag_icon_scene(&theme, &self.look, &paths);
+        match self.renderer.render(&mut target, &scene) {
+            Ok(RenderOutcome::Presented) => {}
+            Ok(RenderOutcome::Deferred) => {
+                let _ = self.renderer.render(&mut target, &scene);
+            }
+            Err(err) => eprintln!("Files: drag icon render: {err}"),
+        }
+        Some((surface, target))
+    }
+
+    fn start_file_drag(&mut self, serial: u32, paths: Vec<PathBuf>) {
+        let Some(origin) = self
+            .files
+            .as_ref()
+            .map(|files| files.window.wl_surface().clone())
+        else {
+            return;
+        };
+        let icon = self.create_drag_icon();
+        let source = self.data_device_manager.create_drag_and_drop_source(
+            &self.qh,
+            ["text/uri-list", "text/plain;charset=utf-8", "text/plain"],
+            DndAction::Copy | DndAction::Move,
+        );
+        let Some(device) = self.data_device.as_ref() else {
+            return;
+        };
+        source.start_drag(
+            device,
+            &origin,
+            icon.as_ref().map(|(surface, _)| surface),
+            serial,
+        );
+        let (icon_surface, icon_target) = match icon {
+            Some((surface, target)) => (Some(surface), Some(target)),
+            None => (None, None),
+        };
+        self.drag_sources.push(FileDragSource {
+            source,
+            paths,
+            action: DndAction::empty(),
+            dropped: false,
+            _icon_surface: icon_surface,
+            _icon_target: icon_target,
+        });
+    }
+
+    fn poll_file_drag_start(&mut self) {
+        let request = self.files.as_mut().and_then(|files| files.take_dnd_start());
+        if let Some((serial, paths)) = request {
+            self.start_file_drag(serial, paths);
+        }
+    }
+
+    fn finish_file_drag(&mut self, source: &WlDataSource, finished: bool) {
+        let Some(index) = self
+            .drag_sources
+            .iter()
+            .position(|drag| drag.source.inner() == source)
+        else {
+            return;
+        };
+        let drag = self.drag_sources.remove(index);
+        if finished && drag.action == DndAction::Move {
+            if let Some(files) = self.files.as_mut() {
+                files.dnd_finished_reload(&drag.paths);
+            }
+        } else if let Some(files) = self.files.as_mut() {
+            files.dnd_cancelled();
+        }
+    }
+
+    fn poll_file_drop(&mut self) {
+        let Some((rx, ..)) = self.dnd_drop_rx.as_ref() else {
+            return;
+        };
+        let text = match rx.try_recv() {
+            Ok(text) => Some(text),
+            Err(TryRecvError::Disconnected) => Some(String::new()),
+            Err(TryRecvError::Empty) => None,
+        };
+        let Some(text) = text else {
+            return;
+        };
+        let Some((_, dest, move_mode)) = self.dnd_drop_rx.take() else {
+            return;
+        };
+        let paths = parse_uri_list(&text);
+        if let Some(mut files) = self.files.take() {
+            files.set_dnd_hover(None);
+            if !paths.is_empty() {
+                let kind = if move_mode {
+                    TransferKind::Move
+                } else {
+                    TransferKind::Copy
+                };
+                files.start_transfer(kind, paths, dest, false);
+            }
+            self.apply_outcome(files, Outcome::None);
+        }
+        if let Some(offer) = self.dnd_pending_offer.take() {
+            offer.finish();
+        }
+    }
+
+    fn accept_file_offer(&mut self, offer: &DragOffer, point: Option<(f32, f32)>) {
+        let Some(mime) = offer.with_mime_types(|mimes| {
+            ["text/uri-list", "text/plain;charset=utf-8", "text/plain"]
+                .iter()
+                .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
+                .map(|wanted| (*wanted).to_owned())
+        }) else {
+            if let Some(files) = self.files.as_mut() {
+                files.set_dnd_hover(point);
+            }
+            return;
+        };
+        let source = offer.source_actions;
+        let can_copy = source.contains(DndAction::Copy);
+        let can_move = source.contains(DndAction::Move);
+        let preferred = if self.modifiers.ctrl {
+            if can_copy {
+                DndAction::Copy
+            } else {
+                DndAction::Move
+            }
+        } else if can_move {
+            DndAction::Move
+        } else {
+            DndAction::Copy
+        };
+        let mut allowed = source & (DndAction::Copy | DndAction::Move);
+        if allowed.is_empty() {
+            allowed = DndAction::Copy | DndAction::Move;
+        }
+        offer.set_actions(allowed, preferred);
+        offer.accept_mime_type(offer.serial, Some(mime));
+        if let Some(files) = self.files.as_mut() {
+            files.set_dnd_hover(point);
+        }
+    }
+
     fn focus(&self) {
         if let (Some(activation), Some(files)) = (&self.activation, &self.files) {
             activation.request_token(
@@ -603,8 +935,14 @@ impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.data_device.is_none() {
+            self.data_device = Some(self.data_device_manager.get_data_device(qh, &seat));
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {
+        self.data_device = None;
+    }
     fn new_capability(
         &mut self,
         _: &Connection,
@@ -612,6 +950,9 @@ impl SeatHandler for App {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if self.data_device.is_none() {
+            self.data_device = Some(self.data_device_manager.get_data_device(qh, &seat));
+        }
         match capability {
             Capability::Keyboard if self.keyboard.is_none() => {
                 self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok()
@@ -761,6 +1102,11 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if let PointerEventKind::Press { button, serial, .. } = &event.kind {
+                if *button == BTN_LEFT {
+                    self.press_serial = Some(*serial);
+                }
+            }
             if self
                 .menu_popup
                 .as_ref()
@@ -773,8 +1119,210 @@ impl PointerHandler for App {
                 .is_some_and(|f| f.window.wl_surface() == &event.surface)
             {
                 self.files_pointer(&event.kind, event.position, self.modifiers);
+                self.poll_file_drag_start();
             }
         }
+    }
+}
+
+impl DataSourceHandler for App {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        mime: String,
+        mut fd: WritePipe,
+    ) {
+        let Some(drag) = self
+            .drag_sources
+            .iter()
+            .find(|drag| drag.source.inner() == source)
+        else {
+            return;
+        };
+        let payload = if mime.starts_with("text/uri-list") {
+            drag.paths
+                .iter()
+                .map(|path| file_uri(path))
+                .collect::<Vec<_>>()
+                .join("\r\n")
+                + "\r\n"
+        } else {
+            drag.paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        };
+        let _ = fd.write_all(payload.as_bytes());
+        let _ = fd.flush();
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.finish_file_drag(source, false);
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        if let Some(drag) = self
+            .drag_sources
+            .iter_mut()
+            .find(|drag| drag.source.inner() == source)
+        {
+            drag.dropped = true;
+        }
+    }
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.finish_file_drag(source, true);
+    }
+
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        action: DndAction,
+    ) {
+        if let Some(drag) = self
+            .drag_sources
+            .iter_mut()
+            .find(|drag| drag.source.inner() == source)
+        {
+            drag.action = action;
+        }
+    }
+}
+
+impl DataDeviceHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        x: f64,
+        y: f64,
+        surface: &wl_surface::WlSurface,
+    ) {
+        let over_files = self
+            .files
+            .as_ref()
+            .is_some_and(|files| files.window.wl_surface() == surface);
+        if !over_files {
+            return;
+        }
+        let offer = self
+            .data_device
+            .as_ref()
+            .and_then(|device| device.data().drag_offer());
+        if let Some(offer) = offer {
+            self.accept_file_offer(&offer, Some((x as f32, y as f32)));
+        }
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if let Some(files) = self.files.as_mut() {
+            files.set_dnd_hover(None);
+        }
+    }
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
+        let offer = self
+            .data_device
+            .as_ref()
+            .and_then(|device| device.data().drag_offer());
+        if let Some(offer) = offer {
+            self.accept_file_offer(&offer, Some((x as f32, y as f32)));
+        }
+    }
+
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        let Some(offer) = self
+            .data_device
+            .as_ref()
+            .and_then(|device| device.data().drag_offer())
+        else {
+            return;
+        };
+        let Some(mime) = offer.with_mime_types(|mimes| {
+            ["text/uri-list", "text/plain;charset=utf-8", "text/plain"]
+                .iter()
+                .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
+                .map(|wanted| (*wanted).to_owned())
+        }) else {
+            return;
+        };
+        let Some(dest) = self
+            .files
+            .as_ref()
+            .and_then(|files| files.external_drop_target())
+        else {
+            return;
+        };
+        let preferred = if self.modifiers.ctrl {
+            DndAction::Copy
+        } else if offer.source_actions.contains(DndAction::Move) {
+            DndAction::Move
+        } else {
+            DndAction::Copy
+        };
+        let selected = if offer.selected_action == DndAction::Copy
+            || offer.selected_action == DndAction::Move
+        {
+            offer.selected_action
+        } else {
+            preferred
+        };
+        let move_mode = selected == DndAction::Move;
+        match offer.receive(mime) {
+            Ok(pipe) => {
+                let (tx, rx) = mpsc::channel();
+                let _ = thread::Builder::new()
+                    .name("bwliss-files-drop".into())
+                    .spawn(move || {
+                        let fd: std::os::fd::OwnedFd = pipe.into();
+                        let mut file = std::fs::File::from(fd);
+                        let mut text = String::new();
+                        let _ = file.read_to_string(&mut text);
+                        let _ = tx.send(text);
+                    });
+                self.dnd_pending_offer = Some(offer);
+                self.dnd_drop_rx = Some((rx, dest, move_mode));
+            }
+            Err(err) => eprintln!("Files: drop receive failed: {err}"),
+        }
+    }
+}
+
+impl DataOfferHandler for App {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
     }
 }
 

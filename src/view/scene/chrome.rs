@@ -24,11 +24,13 @@ impl FilesWindow {
             .active_tab()
             .map(|tab| tab.query.clone())
             .filter(|q| !q.is_empty());
-        let drop_path = self
-            .drag
-            .as_ref()
-            .and_then(|_| self.hover.as_ref())
-            .and_then(|hit| self.drop_target_for_hit(Some(hit)));
+        let drop_path = if self.drag.is_some() || self.dnd_hover.is_some() {
+            self.hover
+                .as_ref()
+                .and_then(|hit| self.drop_target_for_hit(Some(hit)))
+        } else {
+            None
+        };
         regions.push((rect, Hit::PathBar));
         layout.path_bar = rect;
         layout.path_max_scroll = 0.0;
@@ -194,11 +196,13 @@ impl FilesWindow {
             ("Mounts", mount_rows, "No mounted drives"),
             ("Network", network_rows, "No network locations"),
         ];
-        let drop_target = self
-            .drag
-            .as_ref()
-            .and_then(|_| self.hover.as_ref())
-            .and_then(|hit| self.drop_target_for_hit(Some(hit)));
+        let drop_target = if self.drag.is_some() || self.dnd_hover.is_some() {
+            self.hover
+                .as_ref()
+                .and_then(|hit| self.drop_target_for_hit(Some(hit)))
+        } else {
+            None
+        };
         let current = self.current_path().to_path_buf();
         let row_h = dp(42.0);
         let heading_h = dp(28.0);

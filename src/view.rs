@@ -602,6 +602,10 @@ pub(super) struct FilesWindow {
     click_record: Option<(usize, Instant)>,
     drag_candidate: Option<DragCandidate>,
     drag: Option<DragState>,
+    dnd_start: Option<(u32, Vec<PathBuf>)>,
+    press_serial: Option<u32>,
+    /// Pointer position while a Wayland drag hovers this window.
+    dnd_hover: Option<(f32, f32)>,
     band: Option<BandState>,
     hover_anim: HashMap<Hit, f32>,
     press_anim: HashMap<Hit, f32>,

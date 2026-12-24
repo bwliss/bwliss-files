@@ -861,7 +861,12 @@ impl FilesWindow {
                             if distance >= 8.0 * self.scene_scale() {
                                 let paths = candidate.paths.clone();
                                 self.drag_candidate = None;
-                                self.drag = Some(DragState { paths });
+                                self.drag = Some(DragState {
+                                    paths: paths.clone(),
+                                });
+                                if let Some(serial) = self.press_serial.take() {
+                                    self.dnd_start = Some((serial, paths));
+                                }
                                 self.dirty = true;
                             }
                         }
@@ -886,7 +891,10 @@ impl FilesWindow {
                     self.pressed = None;
                 }
             }
-            PointerEventKind::Press { button, .. } => {
+            PointerEventKind::Press { button, serial, .. } => {
+                if *button == BTN_LEFT {
+                    self.press_serial = Some(*serial);
+                }
                 let hit_click = hit.clone();
                 if *button == BTN_RIGHT {
                     if matches!(hit_click, Some(Hit::MenuScrim)) {
@@ -1079,6 +1087,9 @@ impl FilesWindow {
                 self.dirty = true;
             }
             PointerEventKind::Release { button, .. } => {
+                if *button == BTN_LEFT {
+                    self.press_serial = None;
+                }
                 if *button == BTN_RIGHT {
                     self.pressed = None;
                     return;

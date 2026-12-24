@@ -161,6 +161,9 @@ impl App {
             click_record: None,
             drag_candidate: None,
             drag: None,
+            dnd_start: None,
+            press_serial: None,
+            dnd_hover: None,
             band: None,
             hover_anim: HashMap::new(),
             press_anim: HashMap::new(),
@@ -218,6 +221,7 @@ impl App {
     }
 
     pub fn files_tick(&mut self, dt: f32) -> bool {
+        self.poll_file_drop();
         // Animate cornerScale toward the preference target (item 8):
         // paint paths read look.corner_scale, so stepping it here morphs
         // every radius. The stored theme stays unpunched and the accent
