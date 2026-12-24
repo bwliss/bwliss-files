@@ -159,7 +159,7 @@ impl App {
             path_scroll: 0.0,
             path_scroll_follow_end: true,
             path_scroll_drag: None,
-            modal_alpha: 0.0,
+            modal_progress: 0.0,
             menu_alpha: 0.0,
             menu_enter: MenuEnterTween::new(),
             popup_menu: None,

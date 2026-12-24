@@ -585,19 +585,15 @@ impl FilesWindow {
                 self.sidebar_pill_alpha = 0.0;
             }
         }
-        // Modal scrim fade (dialogs only) and menu card entrance fade.
-        // A closing dialog stays painted while the fade runs out.
-        let modal_target = if self.dialog.is_some() { 1.0 } else { 0.0 };
-        let next_modal = approach(self.modal_alpha, modal_target, dt_m, 20.0);
-        if (next_modal - self.modal_alpha).abs() > 0.002 {
-            self.modal_alpha = next_modal;
+        let modal_open = self.dialog.is_some();
+        let next_modal = glint::modal::advance_modal(self.modal_progress, modal_open, dt_m);
+        if next_modal != self.modal_progress {
+            self.modal_progress = next_modal;
             self.dirty = true;
-            animating = true;
-        } else {
-            self.modal_alpha = modal_target;
-            if modal_target == 0.0 && self.dialog.is_none() {
-                self.dialog_closing = None;
-            }
+        }
+        animating |= next_modal != if modal_open { 1.0 } else { 0.0 };
+        if !modal_open && next_modal == 0.0 {
+            self.dialog_closing = None;
         }
         // Open With selection slide, checkbox fill, and list scroll.
         let open_with_anim = self

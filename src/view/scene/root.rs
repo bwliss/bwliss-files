@@ -1283,6 +1283,7 @@ impl FilesWindow {
         // dialogs sit cleanly over live text/images without wiping the base scene
         // and without dimming the window on right-click.
         let mut overlay: Option<Scene> = None;
+        let modal_frame = glint::modal::ModalFrame::new(self.modal_progress);
         let mut dialog_card: Option<(Rect, f32)> = None;
         let show_tooltip = !overlay_open
             && !drawer_overlay
@@ -1321,30 +1322,34 @@ impl FilesWindow {
             }
             let dialog_ref = self.dialog.as_ref().or(self.dialog_closing.as_ref());
             if let Some(dialog) = dialog_ref {
-                let modal_t = self.modal_alpha.clamp(0.0, 1.0);
                 rounded(
                     &mut ov,
                     Rect { x: 0.0, y: 0.0, w, h },
                     0.0,
-                    [0.0, 0.0, 0.0, 0.30 * modal_t],
+                    [0.0, 0.0, 0.0, 0.30 * modal_frame.scrim],
                 );
-                if self.dialog.is_some() {
-                    regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::ModalScrim));
-                }
+                regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::ModalScrim));
                 let regions_before = regions.len();
-                dialog_card = Some(self.draw_dialog(
-                    &mut ov,
+                let mut content = Scene::new([0.0; 4]);
+                let (card, radius) = self.draw_dialog(
+                    &mut content,
                     dialog,
                     w,
                     h,
                     &mut regions,
                     look,
                     theme,
-                    modal_t,
+                    1.0,
                     hover_anim,
                     press_anim,
-                ));
-                if self.dialog.is_none() {
+                );
+                modal_frame.paint(&mut ov, &content, card);
+                dialog_card = Some((modal_frame.rect(card, card), radius * modal_frame.scale));
+                if self.dialog.is_some() {
+                    for (rect, _) in &mut regions[regions_before..] {
+                        *rect = modal_frame.rect(*rect, card);
+                    }
+                } else {
                     regions.truncate(regions_before);
                 }
             }
@@ -1409,18 +1414,16 @@ impl FilesWindow {
         // Modal backdrop: the window stays sharp and opaque, dimmed
         // by the overlay scrim, with a frosted blur clipped tight to
         // the popup card so it never bleeds over the drop shadow.
-        // Blur radius and strength follow the modal fade in and out.
+        // Fade the frost with the card while keeping the blur radius steady.
         let scene = if let Some((card, card_radius)) = dialog_card {
-            let modal_t = self.modal_alpha.clamp(0.0, 1.0);
-            let radius = dp(20.0) * modal_t;
             scene.frosted_clipped(
-                radius,
+                dp(20.0),
                 glint::render::BlurClip {
                     rect: [card.x, card.y, card.w, card.h],
                     radius: card_radius,
                     feather: 0.0,
                 },
-                modal_t,
+                modal_frame.alpha,
             )
         } else {
             scene

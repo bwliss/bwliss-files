@@ -606,7 +606,7 @@ pub(super) struct FilesWindow {
     path_scroll: f32,
     path_scroll_follow_end: bool,
     path_scroll_drag: Option<f32>,
-    modal_alpha: f32,
+    modal_progress: f32,
     menu_alpha: f32,
     menu_enter: MenuEnterTween,
     /// libglint popup projection of `menu`, painted on a native
