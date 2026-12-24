@@ -106,7 +106,7 @@ impl FilesWindow {
             h: (content_bottom - content_y).max(dp(60.)),
         };
         let drawer_overlay = narrow && drawer_w > 0.5;
-        let overlay_open = self.dialog.is_some() || self.menu.is_some();
+        let overlay_open = self.dialog.is_some() || self.dialog_closing.is_some() || self.menu.is_some();
 
         let mut regions: Vec<(Rect, Hit)> = Vec::new();
         let mut visible_items: Vec<(usize, Rect)> = Vec::new();
@@ -1283,6 +1283,7 @@ impl FilesWindow {
         // dialogs sit cleanly over live text/images without wiping the base scene
         // and without dimming the window on right-click.
         let mut overlay: Option<Scene> = None;
+        let mut dialog_card: Option<(Rect, f32)> = None;
         let show_tooltip = !overlay_open
             && !drawer_overlay
             && self.tooltip_alpha > 0.02
@@ -1318,16 +1319,20 @@ impl FilesWindow {
                     press_anim,
                 );
             }
-            if let Some(dialog) = &self.dialog {
+            let dialog_ref = self.dialog.as_ref().or(self.dialog_closing.as_ref());
+            if let Some(dialog) = dialog_ref {
                 let modal_t = self.modal_alpha.clamp(0.0, 1.0);
                 rounded(
                     &mut ov,
                     Rect { x: 0.0, y: 0.0, w, h },
                     0.0,
-                    [0.0, 0.0, 0.0, 0.45 * modal_t],
+                    [0.0, 0.0, 0.0, 0.30 * modal_t],
                 );
-                regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::ModalScrim));
-                self.draw_dialog(
+                if self.dialog.is_some() {
+                    regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::ModalScrim));
+                }
+                let regions_before = regions.len();
+                dialog_card = Some(self.draw_dialog(
                     &mut ov,
                     dialog,
                     w,
@@ -1338,7 +1343,10 @@ impl FilesWindow {
                     modal_t,
                     hover_anim,
                     press_anim,
-                );
+                ));
+                if self.dialog.is_none() {
+                    regions.truncate(regions_before);
+                }
             }
             // When the native popup surface is live the menu paints
             // there (compositor-flipped, frosted glass); the in-window
@@ -1398,6 +1406,25 @@ impl FilesWindow {
         self.sidebar_pill_target = sidebar_target;
         self.visible_items = visible_items;
         self.dirty = false;
+        // Modal backdrop: the window stays sharp and opaque, dimmed
+        // by the overlay scrim, with a frosted blur clipped tight to
+        // the popup card so it never bleeds over the drop shadow.
+        // Blur radius and strength follow the modal fade in and out.
+        let scene = if let Some((card, card_radius)) = dialog_card {
+            let modal_t = self.modal_alpha.clamp(0.0, 1.0);
+            let radius = dp(20.0) * modal_t;
+            scene.frosted_clipped(
+                radius,
+                glint::render::BlurClip {
+                    rect: [card.x, card.y, card.w, card.h],
+                    radius: card_radius,
+                    feather: 0.0,
+                },
+                modal_t,
+            )
+        } else {
+            scene
+        };
         (scene, overlay)
     }
 }

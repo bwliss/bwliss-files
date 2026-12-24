@@ -653,6 +653,462 @@ pub fn resolve_zed_command(paths: &[PathBuf]) -> Result<(String, Vec<String>), S
     Err("Zed is not installed".to_owned())
 }
 
+/// A parsed `.desktop` application that can open files.
+#[derive(Clone, Debug)]
+pub struct DesktopApp {
+    /// Desktop file id (file name, e.g. `org.gnome.Cheese.desktop`).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Raw `Exec=` value.
+    pub exec: String,
+    /// `Icon=` value (theme name or absolute path).
+    pub icon_name: Option<String>,
+    /// Whether the app runs in a terminal.
+    pub terminal: bool,
+    /// Mime types from `MimeType=`.
+    pub mimes: Vec<String>,
+    /// Desktop file path.
+    pub path: PathBuf,
+}
+
+/// MIME type guessed from a file name's extension (Lumen's daemon uses
+/// the name's type when the file itself is empty, so a new `.pdf`
+/// offers PDF apps).
+pub fn mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    let mime = match ext.as_str() {
+        "txt" | "text" | "md" | "log" | "csv" | "tsv" => "text/plain",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "tif" | "tiff" => "image/tiff",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "mov" => "video/quicktime",
+        "zip" => "application/zip",
+        "tar" => "application/x-tar",
+        "gz" | "tgz" => "application/gzip",
+        "xz" => "application/x-xz",
+        "bz2" => "application/x-bzip2",
+        "7z" => "application/x-7z-compressed",
+        "rar" => "application/vnd.rar",
+        "deb" => "application/vnd.debian.binary-package",
+        "rpm" => "application/x-rpm",
+        "iso" => "application/x-iso9660-image",
+        "exe" | "msi" => "application/x-msdownload",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" | "woff2" => "font/woff2",
+        "c" | "h" => "text/x-csrc",
+        "cpp" | "cc" | "cxx" | "hpp" => "text/x-c++src",
+        "rs" => "text/rust",
+        "py" => "text/x-python",
+        "js" => "text/javascript",
+        "ts" => "video/mp2t",
+        "sh" => "application/x-shellscript",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        _ => return None,
+    };
+    Some(mime)
+}
+
+fn desktop_applications_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/share/applications"));
+    }
+    for entry in env::var_os("XDG_DATA_HOME")
+        .map(|v| vec![PathBuf::from(v)])
+        .unwrap_or_default()
+    {
+        dirs.push(entry.join("applications"));
+    }
+    let data_dirs = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    for base in data_dirs.split(':').filter(|d| !d.is_empty()) {
+        dirs.push(PathBuf::from(base).join("applications"));
+    }
+    dirs
+}
+
+fn parse_desktop_app(path: &Path) -> Option<DesktopApp> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() > 256 * 1024 {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let mut name = String::new();
+    let mut exec = String::new();
+    let mut icon_name = None;
+    let mut terminal = false;
+    let mut mimes = Vec::new();
+    let mut in_entry = false;
+    let mut is_application = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Type" => is_application = value == "Application",
+            "Name" if name.is_empty() => name = value.to_owned(),
+            "Exec" if exec.is_empty() => exec = value.to_owned(),
+            "Icon" => icon_name = Some(value.to_owned()),
+            "Terminal" => terminal = value.eq_ignore_ascii_case("true"),
+            "NoDisplay" | "Hidden" => {
+                if value.eq_ignore_ascii_case("true") {
+                    return None;
+                }
+            }
+            "MimeType" => {
+                mimes = value
+                    .split(';')
+                    .map(|m| m.trim().to_lowercase())
+                    .filter(|m| !m.is_empty())
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    if !is_application || name.is_empty() || exec.is_empty() {
+        return None;
+    }
+    let id = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(DesktopApp {
+        id,
+        name,
+        exec,
+        icon_name,
+        terminal,
+        mimes,
+        path: path.to_path_buf(),
+    })
+}
+
+/// Every launchable desktop application, higher-precedence dirs first.
+pub fn scan_desktop_apps() -> Vec<DesktopApp> {
+    let mut seen = std::collections::HashSet::new();
+    let mut apps = Vec::new();
+    for dir in desktop_applications_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let Some(app) = parse_desktop_app(&path) else {
+                continue;
+            };
+            if seen.insert(app.id.clone()) {
+                apps.push(app);
+            }
+        }
+    }
+    apps
+}
+
+/// Default desktop id for `mime` from mimeapps.list files, if any.
+pub fn default_app_for_mime(mime: &str) -> Option<String> {
+    let mut files = Vec::new();
+    if let Some(home) = env::var_os("HOME") {
+        files.push(PathBuf::from(home).join(".config/mimeapps.list"));
+    }
+    if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
+        files.push(PathBuf::from(data_home).join("applications/mimeapps.list"));
+    }
+    files.push(PathBuf::from("/etc/xdg/mimeapps.list"));
+    files.push(PathBuf::from("/usr/share/applications/mimeapps.list"));
+    for file in files {
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut section = "";
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
+            if section != "[Default Applications]" {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == mime {
+                    if let Some(id) = value.split(';').next().map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                        return Some(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Apps that can open `path`'s type: the current default first, then
+/// the rest by name, capped at eight (Lumen's daemon lists at most 8).
+pub fn apps_for_path(path: &Path) -> (Option<String>, Vec<(DesktopApp, bool)>) {
+    let Some(mime) = mime_for_path(path) else {
+        return (None, Vec::new());
+    };
+    let default_id = default_app_for_mime(mime);
+    let mut apps: Vec<(DesktopApp, bool)> = scan_desktop_apps()
+        .into_iter()
+        .filter(|app| {
+            app.mimes.iter().any(|m| {
+                m == mime
+                    || m == "*"
+                    || (m.ends_with("/*") && mime.starts_with(&m[..m.len() - 1]))
+            })
+        })
+        .map(|app| {
+            let is_default = default_id.as_deref() == Some(app.id.as_str());
+            (app, is_default)
+        })
+        .collect();
+    apps.sort_by(|a, b| {
+        b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
+    });
+    apps.truncate(8);
+    (Some(mime.to_owned()), apps)
+}
+
+fn split_exec_tokens(exec: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut chars = exec.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut has_token = false;
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            None => match c {
+                '"' | '\'' => {
+                    quote = Some(c);
+                    has_token = true;
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                        has_token = true;
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if has_token || !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                        has_token = false;
+                    }
+                }
+                _ => {
+                    current.push(c);
+                    has_token = true;
+                }
+            },
+        }
+    }
+    if has_token || !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn shell_join_argv(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if arg.is_empty() {
+                "''".to_owned()
+            } else if arg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_/.:=@%".contains(c))
+            {
+                arg.clone()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Builds the spawn command for launching `app` on `paths`, expanding
+/// desktop-entry field codes. Terminal apps run through the user's
+/// terminal emulator.
+pub fn desktop_app_command(
+    app: &DesktopApp,
+    paths: &[PathBuf],
+) -> (String, Vec<String>, Vec<(String, String)>) {
+    let uris: Vec<String> = paths
+        .iter()
+        .map(|p| path_to_uri(p))
+        .collect();
+    let mut argv: Vec<String> = Vec::new();
+    for token in split_exec_tokens(&app.exec) {
+        match token.as_str() {
+            "%f" => {
+                if let Some(first) = paths.first() {
+                    argv.push(first.to_string_lossy().into_owned());
+                }
+            }
+            "%F" => argv.extend(paths.iter().map(|p| p.to_string_lossy().into_owned())),
+            "%u" => {
+                if let Some(first) = uris.first() {
+                    argv.push(first.clone());
+                }
+            }
+            "%U" => argv.extend(uris.iter().cloned()),
+            "%i" => {
+                if let Some(icon) = &app.icon_name {
+                    argv.push("--icon".to_owned());
+                    argv.push(icon.clone());
+                }
+            }
+            "%c" => argv.push(app.name.clone()),
+            "%k" => argv.push(app.path.to_string_lossy().into_owned()),
+            _ => {
+                let mut out = token.clone();
+                if let Some(first) = paths.first() {
+                    out = out.replace("%f", &first.to_string_lossy());
+                }
+                if let Some(first) = uris.first() {
+                    out = out.replace("%u", first);
+                }
+                out = out.replace("%%", "\u{1}");
+                out = out.replace('\u{1}', "%");
+                argv.push(out);
+            }
+        }
+    }
+    let saw_field_code = app.exec.contains('%');
+    if !saw_field_code {
+        argv.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    }
+    if argv.is_empty() {
+        return ("true".to_owned(), Vec::new(), Vec::new());
+    }
+    let env_pairs = vec![("PATH".to_owned(), env::var("PATH").unwrap_or_default())];
+    if app.terminal {
+        let target = paths.first().cloned().unwrap_or_else(|| PathBuf::from("/"));
+        if let Ok((program, mut args)) = resolve_terminal_command(&target) {
+            let joined = shell_join_argv(&argv);
+            if program == "ghostty" {
+                args.push("-e".to_owned());
+                args.push("sh".to_owned());
+                args.push("-c".to_owned());
+                args.push(joined);
+            } else if program == "xdg-terminal-exec" {
+                args.push("--".to_owned());
+                args.push("sh".to_owned());
+                args.push("-c".to_owned());
+                args.push(joined);
+            } else {
+                args.push(joined);
+            }
+            return (program, args, env_pairs);
+        }
+    }
+    let program = argv.remove(0);
+    (program, argv, env_pairs)
+}
+
+/// Records `desktop_id` as the default app for `mime` in
+/// `~/.config/mimeapps.list`, preserving the rest of the file.
+pub fn set_default_app(mime: &str, desktop_id: &str) -> std::io::Result<()> {
+    let Some(home) = env::var_os("HOME") else {
+        return Ok(());
+    };
+    let config_dir = PathBuf::from(home).join(".config");
+    fs::create_dir_all(&config_dir)?;
+    let file = config_dir.join("mimeapps.list");
+    let existing = fs::read_to_string(&file).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
+    let mut section_at = None;
+    let mut key_at = None;
+    let mut current_section = "";
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            current_section = trimmed;
+            if trimmed == "[Default Applications]" {
+                section_at = Some(index);
+            }
+            continue;
+        }
+        if current_section == "[Default Applications]" {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                if key.trim() == mime {
+                    key_at = Some(index);
+                }
+            }
+        }
+    }
+    let entry = format!("{mime}={desktop_id};");
+    match (section_at, key_at) {
+        (_, Some(index)) => lines[index] = entry,
+        (Some(index), None) => lines.insert(index + 1, entry),
+        (None, None) => {
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push("[Default Applications]".to_owned());
+            lines.push(entry);
+        }
+    }
+    let mut text = lines.join("\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    fs::write(&file, text)
+}
+
 pub fn resolve_convert_media_command(
     dir: &Path,
     paths: &[PathBuf],
@@ -770,6 +1226,18 @@ pub fn category(entry: &Entry) -> Category {
         | "bash" | "conf" | "cfg" | "ini" | "log" | "csv" | "xml" | "html" | "htm" | "css"
         | "qml" | "svelte" | "vue" | "lock" | "service" | "desktop" | "lua" | "go" | "java"
         | "rb" | "php" | "sql" | "diff" | "patch" => Category::Text,
+        "zip" | "gz" | "xz" | "bz2" | "zst" | "tar" | "7z" | "rar" => Category::Archive,
+        _ => Category::Other,
+    }
+}
+
+pub fn category_for_path(path: &Path) -> Category {
+    match extension_lower(path).as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tiff" | "tif"
+        | "heic" | "avif" | "ico" => Category::Image,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => Category::Video,
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac" | "opus" => Category::Audio,
+        "pdf" => Category::Pdf,
         "zip" | "gz" | "xz" | "bz2" | "zst" | "tar" | "7z" | "rar" => Category::Archive,
         _ => Category::Other,
     }

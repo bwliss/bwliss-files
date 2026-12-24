@@ -232,7 +232,17 @@ impl FilesWindow {
         modal_t: f32,
         hover_anim: &HashMap<Hit, f32>,
         press_anim: &HashMap<Hit, f32>,
-    ) {
+    ) -> (Rect, f32) {
+        if matches!(dialog.kind, DialogKind::OpenWith) {
+            return self.draw_open_with_dialog(
+                scene, dialog, w, h, regions, look, theme, modal_t, hover_anim, press_anim,
+            );
+        }
+        if matches!(dialog.kind, DialogKind::NameFolder) {
+            return self.draw_name_folder_dialog(
+                scene, dialog, w, h, regions, look, theme, modal_t,
+            );
+        }
         let style = files_ui_style(theme, look, w);
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
         let rows: Vec<glint::files_ui::PreviewRow<'_>> = dialog
@@ -278,6 +288,287 @@ impl FilesWindow {
         for (index, rect) in painted.buttons.into_iter().enumerate() {
             regions.push((rect, Hit::DialogChoice(index)));
         }
+        (painted.card, style.rad(26.0))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_open_with_dialog(
+        &self,
+        scene: &mut Scene,
+        dialog: &Dialog,
+        w: f32,
+        h: f32,
+        regions: &mut Vec<(Rect, Hit)>,
+        look: &LookConfig,
+        theme: &ThemePalette,
+        modal_t: f32,
+        hover_anim: &HashMap<Hit, f32>,
+        press_anim: &HashMap<Hit, f32>,
+    ) -> (Rect, f32) {
+        let Some(data) = dialog.open_with.as_ref() else {
+            return (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0);
+        };
+        let style = files_ui_style(theme, look, w);
+        let dp = |v: f32| style.dp(v);
+        let apps: Vec<glint::modal::OpenWithApp<'_>> = data
+            .apps
+            .iter()
+            .map(|app| glint::modal::OpenWithApp {
+                id: app.app.id.as_str(),
+                name: app.app.name.as_str(),
+                icon: app.icon.clone(),
+                glyph: app.glyph,
+                default: app.default,
+            })
+            .collect();
+        let hover_row = match &self.hover {
+            Some(Hit::OpenWithRow(index)) => Some(*index),
+            _ => None,
+        };
+        let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
+        let state = glint::modal::OpenWithState {
+            picked: data.picked,
+            always: data.always,
+            hover: hover_row,
+            hover_always: self.hover == Some(Hit::OpenWithAlways),
+            hover_confirm: self.hover == Some(Hit::DialogChoice(1)),
+            hover_cancel: self.hover == Some(Hit::DialogChoice(0)),
+            pick_pos: data.pick_pos,
+            always_t: data.always_t,
+            hover_t: hover_row
+                .map(|index| av(hover_anim, &Hit::OpenWithRow(index)))
+                .unwrap_or(0.0),
+            scroll_rows: data.scroll_rows,
+            scrollbar_hover_t: av(hover_anim, &Hit::OpenWithScrollbar),
+            scrollbar_press_t: av(press_anim, &Hit::OpenWithScrollbar),
+        };
+        let always_label = {
+            let app_name = data
+                .apps
+                .get(data.picked)
+                .map(|app| app.app.name.as_str())
+                .unwrap_or("");
+            if app_name.is_empty() {
+                String::new()
+            } else {
+                let ext = data
+                    .paths
+                    .first()
+                    .and_then(|path| path.extension())
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_else(|| data.mime.clone());
+                format!("Always use {app_name} for {ext}")
+            }
+        };
+        let ostyle = glint::modal::OpenWithStyle {
+            modal: glint::modal::ModalDialogStyle {
+                radius: style.rad(28.0),
+                glass_alpha: look.glass_alpha.clamp(0.0, 1.0),
+                // The window overlay already paints the dim scrim.
+                scrim_alpha: 0.0,
+                elevation: glint::widgets::Elevation::Low,
+                width: dp(420.0),
+                pad: dp(24.0),
+            },
+            title_size: style.headline_small.0,
+            subtitle_size: style.body_medium.0,
+            row_size: role_size(look, TypeRole::BodyLarge).max(1.0),
+            tag_size: style.label_small.0,
+            always_size: style.body_medium.0,
+            row_h: dp(48.0),
+            icon_size: dp(28.0),
+            max_visible: 4,
+        };
+        let painted = glint::modal::paint_open_with(
+            scene,
+            Rect::new(0.0, 0.0, w, h),
+            &dialog.title,
+            &dialog.text,
+            &always_label,
+            &apps,
+            &state,
+            &ostyle,
+            theme,
+            modal_t,
+        );
+        regions.push((painted.card, Hit::DialogCard));
+        for (index, rect) in painted.rows.into_iter().enumerate() {
+            regions.push((rect, Hit::OpenWithRow(index)));
+        }
+        if let Some(rect) = painted.always {
+            regions.push((rect, Hit::OpenWithAlways));
+        }
+        if let Some(rect) = painted.scrollbar {
+            regions.push((rect, Hit::OpenWithScrollbar));
+        }
+        if let Some(rect) = painted.cancel {
+            regions.push((rect, Hit::DialogChoice(0)));
+        }
+        if let Some(rect) = painted.confirm {
+            regions.push((rect, Hit::DialogChoice(1)));
+        }
+        (painted.card, ostyle.modal.radius)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_name_folder_dialog(
+        &self,
+        scene: &mut Scene,
+        dialog: &Dialog,
+        w: f32,
+        h: f32,
+        regions: &mut Vec<(Rect, Hit)>,
+        look: &LookConfig,
+        theme: &ThemePalette,
+        modal_t: f32,
+    ) -> (Rect, f32) {
+        let Some(input) = dialog.name_input.as_ref() else {
+            return (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0);
+        };
+        let style = files_ui_style(theme, look, w);
+        let dp = |v: f32| style.dp(v);
+        let taken: Vec<String> = self
+            .active_tab()
+            .map(|tab| tab.entries.iter().map(|e| e.name.clone()).collect())
+            .unwrap_or_default();
+        let problem = dialog.name_problem(&taken);
+        let problem_visible = !problem.is_empty() && problem.trim() == problem;
+        let title_size = style.headline_small.0;
+        let field_h = dp(52.0);
+        let problem_h = if problem_visible { dp(20.0) } else { 0.0 };
+        let pad = dp(24.0);
+        let content_h = pad
+            + title_size * 1.32
+            + dp(16.0)
+            + field_h
+            + problem_h
+            + dp(16.0)
+            + dp(40.0)
+            + pad;
+        let mstyle = glint::modal::ModalDialogStyle {
+            radius: style.rad(28.0),
+            glass_alpha: look.glass_alpha.clamp(0.0, 1.0),
+            scrim_alpha: 0.0,
+            elevation: glint::widgets::Elevation::Low,
+            width: dp(420.0),
+            pad,
+        };
+        let card = glint::modal::modal_card_rect(
+            Rect::new(0.0, 0.0, w, h),
+            content_h,
+            &mstyle,
+        );
+        let scale = 0.94 + 0.06 * modal_t;
+        glint::modal::paint_modal_card(scene, card, theme, &mstyle, modal_t, scale);
+        regions.push((card, Hit::DialogCard));
+        let x = card.x + pad;
+        let inner_w = (card.w - pad * 2.0).max(1.0);
+        let mut y = card.y + pad;
+        let shown_title =
+            glint::desktop_widgets::fit_text(&dialog.title, title_size, 650, inner_w);
+        scene.text(
+            x,
+            text_vcenter(y + title_size * 0.66, title_size),
+            shown_title,
+            title_size,
+            650,
+            with_alpha(style.ink(), modal_t),
+            FontFamily::Sans,
+        );
+        y += title_size * 1.32 + dp(16.0);
+        let field_rect = Rect::new(x, y, inner_w, field_h);
+        regions.push((field_rect, Hit::DialogInput));
+        let font = style.body_medium;
+        let field_style = glint::field::TextFieldStyle {
+            background: with_alpha(style.highest(), modal_t),
+            border: if problem_visible {
+                with_alpha(style.error(), modal_t)
+            } else {
+                with_alpha(style.accent(), modal_t)
+            },
+            border_width: 1.5,
+            radius: field_h * 0.5,
+            font_size: font.0,
+            weight: font.1,
+            pad_x: dp(16.0),
+            leading_icon: None,
+            trailing_icon: None,
+            icon_size: font.0 * 1.25,
+            icon_gap: dp(8.0),
+            enabled: true,
+        };
+        let colors = glint::field::TextFieldColors {
+            text: with_alpha(style.ink(), modal_t),
+            placeholder: with_alpha(style.dim(), modal_t),
+            selection: with_alpha(style.accent(), 0.35 * modal_t),
+            caret: with_alpha(style.accent(), modal_t),
+            leading: with_alpha(style.dim(), modal_t),
+            trailing: with_alpha(style.dim(), modal_t),
+        };
+        let spec = glint::field::TextFieldSpec {
+            text: &input.text,
+            cursor: input.cursor,
+            anchor: input.anchor,
+            placeholder: "",
+            caret_visible: widgets::caret_blink_visible(self.caret_elapsed),
+        };
+        glint::field::paint_text_field(scene, field_rect, &spec, &field_style, &colors);
+        y += field_h;
+        if problem_visible {
+            let shown = glint::desktop_widgets::fit_text(
+                &problem,
+                style.body_small.0,
+                style.body_small.1,
+                inner_w,
+            );
+            scene.text(
+                x,
+                text_vcenter(y + problem_h * 0.5, style.body_small.0),
+                shown,
+                style.body_small.0,
+                style.body_small.1,
+                with_alpha(style.error(), modal_t),
+                FontFamily::Sans,
+            );
+        }
+        y += problem_h + dp(16.0);
+        let btn_h = dp(40.0);
+        let confirm_w = dp(104.0);
+        let cancel_w = dp(88.0);
+        let confirm = Rect::new(card.right() - pad - confirm_w, y, confirm_w, btn_h);
+        let cancel = Rect::new(confirm.x - dp(8.0) - cancel_w, y, cancel_w, btn_h);
+        let tint_theme = *theme;
+        glint::widgets::button(
+            scene,
+            cancel,
+            "Cancel",
+            &tint_theme,
+            glint::widgets::ButtonVariant::Text,
+            glint::widgets::ControlState {
+                hovered: self.hover == Some(Hit::DialogChoice(0)),
+                pressed: self.pressed == Some(Hit::DialogChoice(0)),
+                focused: false,
+                disabled: false,
+            },
+            1.0,
+        );
+        glint::widgets::button(
+            scene,
+            confirm,
+            "Create",
+            &tint_theme,
+            glint::widgets::ButtonVariant::Filled,
+            glint::widgets::ControlState {
+                hovered: self.hover == Some(Hit::DialogChoice(1)),
+                pressed: self.pressed == Some(Hit::DialogChoice(1)),
+                focused: false,
+                disabled: !problem.is_empty(),
+            },
+            1.0,
+        );
+        regions.push((cancel, Hit::DialogChoice(0)));
+        regions.push((confirm, Hit::DialogChoice(1)));
+        (card, mstyle.radius)
     }
 
     pub fn draw_menu(

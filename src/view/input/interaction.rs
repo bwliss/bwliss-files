@@ -71,6 +71,8 @@ impl FilesWindow {
             title,
             text,
             rows,
+            open_with: None,
+            name_input: None,
             buttons: vec![DialogButton {
                 label: "Close".into(),
                 choice: DialogChoice::Close,
@@ -189,12 +191,71 @@ impl FilesWindow {
         animating
     }
 
-    pub fn resolve_dialog_choice(&mut self, choice: DialogChoice) {
+    pub fn resolve_dialog_choice(&mut self, choice: DialogChoice, out: &mut Outcome) {
         match choice {
             DialogChoice::Close => {
-                self.dialog = None;
+                if let Some(dialog) = self.dialog.take() {
+                    self.dialog_closing = Some(dialog);
+                }
             }
             DialogChoice::Conflict(resolution) => self.resolve_conflict(resolution),
+            DialogChoice::OpenWith => {
+                let Some(data) = self
+                    .dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.open_with.as_ref())
+                else {
+                    return;
+                };
+                let Some(app) = data.apps.get(data.picked) else {
+                    return;
+                };
+                let picked_app = app.app.clone();
+                let paths = data.paths.clone();
+                let mime = data.mime.clone();
+                let always = data.always;
+                if always {
+                    let _ = ops::set_default_app(&mime, &picked_app.id);
+                }
+                let (program, args, env) = ops::desktop_app_command(&picked_app, &paths);
+                *out = Outcome::Spawn {
+                    program,
+                    args,
+                    env,
+                    label: picked_app.name.clone(),
+                };
+                if let Some(dialog) = self.dialog.take() {
+                    self.dialog_closing = Some(dialog);
+                }
+            }
+            DialogChoice::CreateFolder => {
+                let taken: Vec<String> = self
+                    .active_tab()
+                    .map(|tab| {
+                        tab.entries
+                            .iter()
+                            .map(|e| e.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let problem = self
+                    .dialog
+                    .as_ref()
+                    .map(|dialog| dialog.name_problem(&taken))
+                    .unwrap_or_default();
+                if !problem.is_empty() && problem.trim() != problem {
+                    // blank name: problem is a single space sentinel
+                    self.dirty = true;
+                    return;
+                }
+                if !problem.is_empty() {
+                    self.dirty = true;
+                    return;
+                }
+                let closing = self.dialog.clone();
+                self.create_folder_from_input();
+                self.dialog_closing = closing;
+            }
         }
         self.dirty = true;
     }
@@ -525,6 +586,7 @@ impl FilesWindow {
             }
         }
         // Modal scrim fade (dialogs only) and menu card entrance fade.
+        // A closing dialog stays painted while the fade runs out.
         let modal_target = if self.dialog.is_some() { 1.0 } else { 0.0 };
         let next_modal = approach(self.modal_alpha, modal_target, dt_m, 20.0);
         if (next_modal - self.modal_alpha).abs() > 0.002 {
@@ -533,6 +595,39 @@ impl FilesWindow {
             animating = true;
         } else {
             self.modal_alpha = modal_target;
+            if modal_target == 0.0 && self.dialog.is_none() {
+                self.dialog_closing = None;
+            }
+        }
+        // Open With selection slide, checkbox fill, and list scroll.
+        let open_with_anim = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.open_with.as_mut())
+            .map(|data| {
+                let moved = (data.pick_pos - data.picked as f32).abs() > 0.001
+                    || (data.always_t - f32::from(data.always)).abs() > 0.001
+                    || (data.scroll_rows - data.scroll_target).abs() > 0.001;
+                data.pick_pos = approach(data.pick_pos, data.picked as f32, dt_m, 18.0);
+                data.always_t = approach(data.always_t, f32::from(data.always), dt_m, 18.0);
+                let max_scroll = (data.apps.len().saturating_sub(4)) as f32;
+                data.scroll_target = data.scroll_target.clamp(0.0, max_scroll);
+                data.scroll_rows = approach(data.scroll_rows, data.scroll_target, dt_m, 18.0);
+                if (data.pick_pos - data.picked as f32).abs() <= 0.001 {
+                    data.pick_pos = data.picked as f32;
+                }
+                // Snap the scroll offset too: an asymptotic tail left
+                // edge rows clipped-by-a-hair long after settling,
+                // which read as a square-corner flicker at the ends.
+                if (data.scroll_rows - data.scroll_target).abs() <= 0.0015 {
+                    data.scroll_rows = data.scroll_target;
+                }
+                moved
+            })
+            .unwrap_or(false);
+        if open_with_anim {
+            self.dirty = true;
+            animating = true;
         }
         if self.menu.is_some() {
             self.menu_enter.scale = look.motion_scale.max(0.01);
@@ -665,6 +760,27 @@ impl FilesWindow {
         match kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 if self.pointer_down {
+                    if self.pressed == Some(Hit::OpenWithScrollbar) {
+                        let track = self
+                            .regions
+                            .iter()
+                            .rev()
+                            .find(|(_, hit)| *hit == Hit::OpenWithScrollbar)
+                            .map(|(rect, _)| *rect);
+                        if let Some(track) = track {
+                            let frac = ((py - track.y) / track.h.max(1.0)).clamp(0.0, 1.0);
+                            if let Some(data) = self
+                                .dialog
+                                .as_mut()
+                                .and_then(|d| d.open_with.as_mut())
+                            {
+                                let max = data.apps.len().saturating_sub(4) as f32;
+                                data.scroll_target = frac * max;
+                            }
+                            self.dirty = true;
+                            return;
+                        }
+                    }
                     if let Some(grab_x) = self.path_scroll_drag {
                         if let Some(metrics) = self.layout.path_scroll_metrics {
                             let target = widgets::scrollbar_offset_at_h(
@@ -752,8 +868,9 @@ impl FilesWindow {
                         return;
                     }
                     if matches!(hit_click, Some(Hit::ModalScrim)) {
-                        if let Some(dialog) = self.dialog.take() {
-                            self.resolve_dialog_choice(dialog.cancel_choice());
+                        if let Some(dialog) = self.dialog.as_ref() {
+                            let choice = dialog.cancel_choice();
+                            self.resolve_dialog_choice(choice, out);
                         }
                         self.hover = None;
                         self.pressed = None;
@@ -1124,15 +1241,72 @@ impl FilesWindow {
                 self.dirty = true;
             }
             Hit::ModalScrim => {
-                if let Some(dialog) = self.dialog.take() {
-                    self.resolve_dialog_choice(dialog.cancel_choice());
+                if let Some(dialog) = self.dialog.as_ref() {
+                    let choice = dialog.cancel_choice();
+                    self.resolve_dialog_choice(choice, out);
                 }
             }
             Hit::DialogChoice(index) => {
                 if let Some(dialog) = self.dialog.as_ref() {
                     if let Some(button) = dialog.buttons.get(index) {
                         let choice = button.choice;
-                        self.resolve_dialog_choice(choice);
+                        self.resolve_dialog_choice(choice, out);
+                    }
+                }
+            }
+            Hit::OpenWithRow(index) => {
+                let already = self
+                    .dialog
+                    .as_ref()
+                    .and_then(|d| d.open_with.as_ref())
+                    .is_some_and(|data| data.picked == index);
+                if already {
+                    self.resolve_dialog_choice(DialogChoice::OpenWith, out);
+                } else if let Some(data) = self
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.open_with.as_mut())
+                {
+                    data.picked = index;
+                }
+                self.open_with_ensure_visible();
+            }
+            Hit::OpenWithScrollbar => {}
+            Hit::OpenWithAlways => {
+                if let Some(data) = self
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.open_with.as_mut())
+                {
+                    data.always = !data.always;
+                }
+            }
+            Hit::DialogInput => {
+                let rect = self
+                    .regions
+                    .iter()
+                    .rev()
+                    .find(|(_, hit)| *hit == Hit::DialogInput)
+                    .map(|(rect, _)| *rect);
+                let scale = self.scene_scale();
+                if let (Some(rect), Some(dialog)) = (rect, self.dialog.as_mut()) {
+                    if let Some(input) = dialog.name_input.as_mut() {
+                        let font_size = (rect.h * 0.31).max(8.0);
+                        let text_x = rect.x + 16.0 * scale;
+                        let mut edit = glint::text_input::TextEdit::from_parts(
+                            input.text.clone(),
+                            input.cursor,
+                            input.anchor,
+                        );
+                        edit.place_cursor_at_x(
+                            self.pointer_pos.0 - text_x,
+                            false,
+                            |s| text_width_estimate(s, font_size),
+                        );
+                        input.cursor = edit.cursor();
+                        input.anchor = edit.anchor();
+                        input.cursor = input.cursor.min(input.text.len());
+                        input.anchor = input.anchor.min(input.text.len());
                     }
                 }
             }

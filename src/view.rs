@@ -161,6 +161,10 @@ pub enum Hit {
     ModalScrim,
     DialogCard,
     DialogChoice(usize),
+    OpenWithRow(usize),
+    OpenWithAlways,
+    OpenWithScrollbar,
+    DialogInput,
     MenuScrim,
     MenuCard,
     MenuRow(usize),
@@ -176,7 +180,7 @@ pub enum Hit {
 pub enum MenuAction {
     Open,
     OpenTab,
-    OpenAsRoot,
+    OpenWith,
     Cut,
     Copy,
     PasteInto,
@@ -275,8 +279,11 @@ pub enum ConflictResolution {
 pub enum DialogChoice {
     Close,
     Conflict(ConflictResolution),
+    OpenWith,
+    CreateFolder,
 }
 
+#[derive(Clone)]
 struct DialogButton {
     label: String,
     choice: DialogChoice,
@@ -284,17 +291,79 @@ struct DialogButton {
     danger: bool,
 }
 
+#[derive(Clone)]
 enum DialogKind {
     Properties,
     Conflict,
+    OpenWith,
+    NameFolder,
 }
 
+/// One app offered by the Open With dialog.
+#[derive(Clone)]
+pub struct OpenWithDialogApp {
+    pub app: ops::DesktopApp,
+    pub icon: Option<std::sync::Arc<glint::icons::IconAsset>>,
+    pub glyph: &'static str,
+    pub default: bool,
+}
+
+/// Open With dialog payload.
+#[derive(Clone)]
+pub struct OpenWithData {
+    pub apps: Vec<OpenWithDialogApp>,
+    pub mime: String,
+    pub paths: Vec<PathBuf>,
+    pub picked: usize,
+    pub always: bool,
+    pub pick_pos: f32,
+    pub always_t: f32,
+    pub scroll_rows: f32,
+    pub scroll_target: f32,
+}
+
+/// Name-a-folder dialog payload (Lumen's `newFolder` input dialog).
+#[derive(Clone)]
+pub struct NameInputData {
+    pub dest: PathBuf,
+    pub text: String,
+    pub cursor: usize,
+    pub anchor: usize,
+}
+
+#[derive(Clone)]
 pub struct Dialog {
     kind: DialogKind,
     title: String,
     text: String,
     rows: Vec<(String, String)>,
     buttons: Vec<DialogButton>,
+    open_with: Option<OpenWithData>,
+    name_input: Option<NameInputData>,
+}
+
+impl Dialog {
+    /// Validation problem for the name input dialog (Lumen wording);
+    /// empty string means the name can be used.
+    pub fn name_problem(&self, taken: &[String]) -> String {
+        let Some(input) = &self.name_input else {
+            return String::new();
+        };
+        let t = input.text.trim();
+        if t.is_empty() {
+            return " ".to_owned();
+        }
+        if t.contains('/') {
+            return "A name can’t contain “/”".to_owned();
+        }
+        if t == "." || t == ".." {
+            return "That name is reserved".to_owned();
+        }
+        if taken.iter().any(|name| name == t) {
+            return "Something here already has that name".to_owned();
+        }
+        String::new()
+    }
 }
 
 impl Dialog {
@@ -309,7 +378,9 @@ impl Dialog {
     pub fn cancel_choice(&self) -> DialogChoice {
         match self.kind {
             DialogKind::Conflict => DialogChoice::Conflict(ConflictResolution::Cancel),
-            DialogKind::Properties => DialogChoice::Close,
+            DialogKind::Properties
+            | DialogKind::OpenWith
+            | DialogKind::NameFolder => DialogChoice::Close,
         }
     }
 }
@@ -551,6 +622,7 @@ pub(super) struct FilesWindow {
     clipboard: Option<Clipboard>,
     pending_transfer: Option<PendingTransfer>,
     dialog: Option<Dialog>,
+    dialog_closing: Option<Dialog>,
     menu: Option<Menu>,
     preview: PreviewState,
     chooser: bool,

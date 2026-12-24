@@ -3,6 +3,13 @@
 
 use super::*;
 
+fn key_text_len(key: &glint::text_input::TextInputKey) -> usize {
+    match key {
+        glint::text_input::TextInputKey::Insert(text) => text.len(),
+        _ => 0,
+    }
+}
+
 impl FilesWindow {
     pub fn start_rename(&mut self) {
         let Some(tab) = self.active_tab() else {
@@ -190,6 +197,29 @@ impl FilesWindow {
     }
 
     pub fn handle_axis(&mut self, horizontal: &AxisScroll, vertical: &AxisScroll, source: Option<AxisSource>) {
+        if self.dialog.as_ref().is_some_and(|d| d.open_with.is_some()) {
+            let steps = if vertical.value120 != 0 {
+                vertical.value120 as f32 / 120.0
+            } else if vertical.discrete != 0 {
+                vertical.discrete as f32
+            } else if vertical.absolute != 0.0 {
+                vertical.absolute as f32 / 15.0
+            } else {
+                0.0
+            };
+            if steps != 0.0 {
+                if let Some(data) = self
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.open_with.as_mut())
+                {
+                    let max = data.apps.len().saturating_sub(4) as f32;
+                    data.scroll_target = (data.scroll_target + steps).clamp(0.0, max);
+                }
+                self.dirty = true;
+            }
+            return;
+        }
         if self.dialog.is_some() || self.menu.is_some() {
             return;
         }
@@ -368,18 +398,82 @@ impl FilesWindow {
         let shift = modifiers.shift;
         let alt = modifiers.alt;
         if self.dialog.is_some() {
-            match event.keysym {
-                Keysym::Escape => {
-                    if let Some(dialog) = self.dialog.take() {
-                        self.resolve_dialog_choice(dialog.cancel_choice());
+            enum DialogAct {
+                None,
+                Cancel,
+                Confirm,
+            }
+            let mut act = DialogAct::None;
+            let is_name_folder = self
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.name_input.is_some());
+            let is_open_with = self
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.open_with.is_some());
+            if is_name_folder {
+                match event.keysym {
+                    Keysym::Escape => act = DialogAct::Cancel,
+                    Keysym::Return | Keysym::KP_Enter => act = DialogAct::Confirm,
+                    _ => self.handle_name_folder_key(event, modifiers),
+                }
+            } else if is_open_with {
+                match event.keysym {
+                    Keysym::Escape => act = DialogAct::Cancel,
+                    Keysym::Return | Keysym::KP_Enter => act = DialogAct::Confirm,
+                    Keysym::Up => self.open_with_move(-1),
+                    Keysym::Down => self.open_with_move(1),
+                    Keysym::Home => self.open_with_pick(0),
+                    Keysym::End => {
+                        let last = self
+                            .dialog
+                            .as_ref()
+                            .and_then(|d| d.open_with.as_ref())
+                            .map(|data| data.apps.len().saturating_sub(1))
+                            .unwrap_or(0);
+                        self.open_with_pick(last);
+                    }
+                    Keysym::space => {
+                        if let Some(data) = self
+                            .dialog
+                            .as_mut()
+                            .and_then(|d| d.open_with.as_mut())
+                        {
+                            data.always = !data.always;
+                        }
+                    }
+                    _ => {
+                        if let Some(text) = event.utf8.as_deref() {
+                            if let Some(c) = text.chars().next() {
+                                if !c.is_control() {
+                                    self.open_with_type_ahead(c);
+                                }
+                            }
+                        }
                     }
                 }
-                Keysym::Return | Keysym::KP_Enter => {
-                    if let Some(dialog) = self.dialog.take() {
-                        self.resolve_dialog_choice(dialog.primary_choice());
+            } else {
+                match event.keysym {
+                    Keysym::Escape => act = DialogAct::Cancel,
+                    Keysym::Return | Keysym::KP_Enter => act = DialogAct::Confirm,
+                    _ => {}
+                }
+            }
+            match act {
+                DialogAct::Cancel => {
+                    if let Some(dialog) = self.dialog.as_ref() {
+                        let choice = dialog.cancel_choice();
+                        self.resolve_dialog_choice(choice, out);
                     }
                 }
-                _ => {}
+                DialogAct::Confirm => {
+                    if let Some(dialog) = self.dialog.as_ref() {
+                        let choice = dialog.primary_choice();
+                        self.resolve_dialog_choice(choice, out);
+                    }
+                }
+                DialogAct::None => {}
             }
             self.dirty = true;
             return;
@@ -790,6 +884,114 @@ impl FilesWindow {
         } else {
             self.background_menu((w * 0.5, h * 0.5));
         }
+    }
+
+    pub fn open_with_ensure_visible(&mut self) {
+        if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut()) {
+            let first = data.scroll_target.floor();
+            if (data.picked as f32) < first {
+                data.scroll_target = data.picked as f32;
+            } else if (data.picked as f32) >= first + 4.0 {
+                data.scroll_target = (data.picked as f32 - 3.0).max(0.0);
+            }
+        }
+    }
+
+    pub fn open_with_move(&mut self, delta: i32) {
+        if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut()) {
+            if !data.apps.is_empty() {
+                let count = data.apps.len() as i64;
+                data.picked = (data.picked as i64 + i64::from(delta)).rem_euclid(count) as usize;
+            }
+        }
+        self.open_with_ensure_visible();
+        self.dirty = true;
+    }
+
+    pub fn open_with_pick(&mut self, index: usize) {
+        if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut()) {
+            if index < data.apps.len() {
+                data.picked = index;
+            }
+        }
+        self.open_with_ensure_visible();
+        self.dirty = true;
+    }
+
+    pub fn open_with_type_ahead(&mut self, c: char) {
+        let needle = c.to_lowercase().next().unwrap_or(c);
+        let next = self.dialog.as_ref().and_then(|d| {
+            let data = d.open_with.as_ref()?;
+            let count = data.apps.len();
+            if count == 0 {
+                return None;
+            }
+            (1..=count).find_map(|step| {
+                let index = (data.picked + step) % count;
+                data.apps[index]
+                    .app
+                    .name
+                    .trim_start()
+                    .to_lowercase()
+                    .starts_with(needle)
+                    .then_some(index)
+            })
+        });
+        if let Some(index) = next {
+            self.open_with_pick(index);
+        }
+    }
+
+    pub fn handle_name_folder_key(&mut self, event: &KeyEvent, modifiers: Modifiers) {
+        let ctrl = modifiers.ctrl;
+        if ctrl {
+            if let Some(c) = event.utf8.as_deref().and_then(|t| t.chars().next()) {
+                if c.eq_ignore_ascii_case(&'a') {
+                    if let Some(input) =
+                        self.dialog.as_mut().and_then(|d| d.name_input.as_mut())
+                    {
+                        input.anchor = 0;
+                        input.cursor = input.text.len();
+                    }
+                    self.dirty = true;
+                    return;
+                }
+            }
+        }
+        let shift = modifiers.shift;
+        let key = match event.keysym {
+            Keysym::BackSpace => Some(glint::text_input::TextInputKey::Backspace),
+            Keysym::Delete => Some(glint::text_input::TextInputKey::Delete),
+            Keysym::Left => Some(glint::text_input::TextInputKey::Left),
+            Keysym::Right => Some(glint::text_input::TextInputKey::Right),
+            Keysym::Home => Some(glint::text_input::TextInputKey::Home),
+            Keysym::End => Some(glint::text_input::TextInputKey::End),
+            _ => event
+                .utf8
+                .as_deref()
+                .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                .map(|t| glint::text_input::TextInputKey::Insert(t.to_owned())),
+        };
+        let Some(key) = key else {
+            return;
+        };
+        if let Some(input) = self.dialog.as_mut().and_then(|d| d.name_input.as_mut()) {
+            if input.text.len() + key_text_len(&key) > 255
+                && matches!(key, glint::text_input::TextInputKey::Insert(_))
+            {
+                return;
+            }
+            let mut edit = glint::text_input::TextEdit::from_parts(
+                input.text.clone(),
+                input.cursor,
+                input.anchor,
+            );
+            let _ = edit.apply_key(&key, shift, ctrl);
+            input.text = edit.text().to_owned();
+            input.cursor = edit.cursor();
+            input.anchor = edit.anchor();
+        }
+        self.dirty = true;
     }
 
     pub fn handle_rename_key(&mut self, event: &KeyEvent) {

@@ -170,6 +170,7 @@ impl App {
             clipboard: None,
             pending_transfer: None,
             dialog: None,
+            dialog_closing: None,
             menu: None,
             preview: PreviewState::default(),
             chooser: self.chooser_mode,
