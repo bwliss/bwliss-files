@@ -604,7 +604,7 @@ impl FilesWindow {
         let snack_reserved = if self.snack.is_some() { dp(46.) } else { 0.0 };
         let mut max_scroll_out = 0.0f32;
         let mut content_scrollbar_metrics: Option<ScrollbarMetrics> = None;
-        if let Some(tab) = self.active_tab() {
+        if let Some(tab) = self.tabs.get(self.active) {
             let entries = &tab.entries;
             let shown = &tab.shown;
             let push_x = tab.view_push;
@@ -953,6 +953,9 @@ impl FilesWindow {
                                 });
                             glint::files_ui::FileItem {
                                 id,
+                                preview_path: entry
+                                    .filter(|entry| !entry.folder)
+                                    .map(|entry| entry.path.as_path()),
                                 name: names.get(slot).map_or("", String::as_str),
                                 icon: icon_glyph,
                                 category_color: cat_color,
@@ -1006,9 +1009,21 @@ impl FilesWindow {
                     scrollbar_press: self.scrollbar_drag.is_some(),
                 };
                 let painted = if grid_mode {
-                    glint::files_ui::paint_file_grid(&mut scene, content, &input, &style)
+                    glint::files_ui::paint_file_grid(
+                        &mut scene,
+                        content,
+                        &input,
+                        &style,
+                        &mut self.thumbnails,
+                    )
                 } else {
-                    glint::files_ui::paint_file_list(&mut scene, content, &input, &style)
+                    glint::files_ui::paint_file_list(
+                        &mut scene,
+                        content,
+                        &input,
+                        &style,
+                        &mut self.thumbnails,
+                    )
                 };
                 if grid_mode {
                     layout.grid_cols = painted.grid_cols;
@@ -1060,7 +1075,7 @@ impl FilesWindow {
         // Status bar inside the bottom of the content pane.
         if content.w > 0.0 && content.h > 0.0 {
             let status_y = content.bottom() - status_h * 0.5 - dp(1.);
-            let status_text = if let Some(tab) = self.active_tab() {
+            let status_text = if let Some(tab) = self.tabs.get(self.active) {
                 let admin_suffix = if tab.as_admin {
                     " · As administrator"
                 } else {

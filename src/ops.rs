@@ -216,7 +216,17 @@ pub fn free_disk_space(path: &Path) -> Option<u64> {
 }
 
 pub fn load_folder_worker(path: &Path) -> FolderLoadResult {
-    let entries = read_folder_detailed(path);
+    // The Trash `files/` directory lists through the trash records so
+    // names are originals and times are deletion times, not payload
+    // bookkeeping.
+    let entries = if is_trash_files_path(path) {
+        match read_trash_entries() {
+            Ok(entries) => Ok(entries),
+            Err(err) => Err(FolderError::Other(err)),
+        }
+    } else {
+        read_folder_detailed(path)
+    };
     let free_bytes = if entries.is_ok() {
         free_disk_space(path)
     } else {
@@ -1307,6 +1317,9 @@ pub fn path_title(path: &Path, home: &Path) -> String {
     if path == home {
         return "Home".into();
     }
+    if path.ends_with("Trash/files") {
+        return "Trash".into();
+    }
     if path == Path::new("/") {
         return "File system".into();
     }
@@ -1471,19 +1484,74 @@ pub fn move_to_trash(path: &Path) -> Result<TrashedItem, String> {
     move_to_trash_in(path, &trash_base_dir()?)
 }
 
+/// Lexically absolute form of `path` (no symlink resolution), so the
+/// `Path=` written to a `.trashinfo` is absolute as the freedesktop
+/// trash specification requires.
+pub fn absolute_lexical(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
+    }
+}
+
+pub fn trash_files_dir() -> Result<PathBuf, String> {
+    Ok(trash_base_dir()?.join("Trash/files"))
+}
+
+pub fn trash_info_dir() -> Result<PathBuf, String> {
+    Ok(trash_base_dir()?.join("Trash/info"))
+}
+
+/// True when `a` and `b` name the same path, comparing canonical forms
+/// when both exist and absolute lexical forms otherwise.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => absolute_lexical(a) == absolute_lexical(b),
+    }
+}
+
+/// True when `path` is the home Trash `files/` directory itself.
+pub fn is_trash_files_path(path: &Path) -> bool {
+    trash_files_dir().is_ok_and(|dir| same_path(path, &dir))
+}
+
 pub fn move_to_trash_in(path: &Path, data_dir: &Path) -> Result<TrashedItem, String> {
     let files_dir = data_dir.join("Trash/files");
     let info_dir = data_dir.join("Trash/info");
-    fs::create_dir_all(&files_dir).map_err(|err| err.to_string())?;
-    fs::create_dir_all(&info_dir).map_err(|err| err.to_string())?;
     let base = path
         .file_name()
         .ok_or_else(|| "missing filename".to_owned())?
         .to_string_lossy()
         .into_owned();
+    let absolute = absolute_lexical(path);
+    // Never trash the root, the Trash itself, or anything already in it:
+    // restoring those would loop or destroy the trash bookkeeping.
+    if absolute.parent().is_none() && absolute.as_os_str() == "/" {
+        return Err("the file system root cannot be trashed".into());
+    }
+    let canonical_files = absolute_lexical(&files_dir);
+    if absolute == canonical_files
+        || absolute.strip_prefix(&canonical_files).is_ok()
+        || fs::canonicalize(path).is_ok_and(|c| {
+            c.strip_prefix(fs::canonicalize(&files_dir).unwrap_or(canonical_files.clone()))
+                .is_ok()
+        })
+    {
+        return Err("that is already in the Trash".into());
+    }
+    fs::create_dir_all(&files_dir).map_err(|err| err.to_string())?;
+    fs::create_dir_all(&info_dir).map_err(|err| err.to_string())?;
     let mut name = base.clone();
     let mut counter = 2usize;
-    while files_dir.join(&name).exists() || info_dir.join(format!("{name}.trashinfo")).exists() {
+    let name_taken = |name: &str| {
+        fs::symlink_metadata(files_dir.join(name)).is_ok()
+            || fs::symlink_metadata(info_dir.join(format!("{name}.trashinfo"))).is_ok()
+    };
+    while name_taken(&name) {
         name = format!("{base}.{counter}");
         counter += 1;
         if counter > 10_000 {
@@ -1491,22 +1559,342 @@ pub fn move_to_trash_in(path: &Path, data_dir: &Path) -> Result<TrashedItem, Str
         }
     }
     let trashed = files_dir.join(&name);
-    move_path(path, &trashed)?;
     let info_path = info_dir.join(format!("{name}.trashinfo"));
+    // The .trashinfo lands first (freedesktop order): if the payload
+    // move fails, removing the info leaves no half-trashed item behind.
     let info = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        percent_encode_path(path),
+        percent_encode_path(&absolute),
         deletion_date_now()
     );
-    if let Err(err) = fs::write(&info_path, info) {
-        let _ = move_path(&trashed, path);
-        return Err(err.to_string());
+    fs::write(&info_path, info).map_err(|err| err.to_string())?;
+    if let Err(err) = move_path(path, &trashed) {
+        let _ = fs::remove_file(&info_path);
+        return Err(err);
     }
     Ok(TrashedItem {
         original: path.to_path_buf(),
         trashed,
         info: info_path,
     })
+}
+
+/// One item listed from the Trash: a payload in `Trash/files/` paired
+/// with its `.trashinfo` record when it has one.
+#[derive(Clone, Debug)]
+pub struct TrashRecord {
+    /// Payload basename inside `Trash/files/`.
+    pub name: String,
+    /// Where the item came from (`Path=` in the info file); the payload
+    /// path itself when the info record is missing or unusable.
+    pub original: PathBuf,
+    /// Payload path inside `Trash/files/`.
+    pub trashed: PathBuf,
+    /// The `.trashinfo` path, when one exists.
+    pub info: Option<PathBuf>,
+    /// Deletion time from the info record.
+    pub deleted: Option<SystemTime>,
+    /// Whether a usable `.trashinfo` record backs this item. Orphans
+    /// can be deleted but not restored (their origin is unknown).
+    pub has_info: bool,
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Parses a `DeletionDate=` value (`YYYY-MM-DDTHH:MM:SS`, the same
+/// clock [`format_modified`] renders) back into a `SystemTime`.
+pub fn parse_deletion_date(text: &str) -> Option<SystemTime> {
+    let text = text.trim();
+    let (date, time) = text.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    if t.next().is_some()
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&min)
+        || !(0..60).contains(&sec)
+    {
+        return None;
+    }
+    let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + min * 60 + sec;
+    if secs < 0 {
+        return Some(UNIX_EPOCH);
+    }
+    Some(UNIX_EPOCH + std::time::Duration::from_secs(secs as u64))
+}
+
+/// Parses one `.trashinfo` body into `(original path, deletion time)`.
+/// The path is percent-decoded; a relative path resolves against the
+/// data dir's grandparent (home-trash records written by other tools
+/// are absolute, so this is only a fallback).
+pub fn parse_trash_info(text: &str, data_dir: &Path) -> Option<(PathBuf, Option<SystemTime>)> {
+    let mut original: Option<PathBuf> = None;
+    let mut deleted: Option<SystemTime> = None;
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("Path=") {
+            let decoded = percent_decode(value.trim());
+            if !decoded.is_empty() {
+                let path = PathBuf::from(&decoded);
+                original = Some(if path.is_absolute() {
+                    path
+                } else {
+                    data_dir
+                        .parent()
+                        .and_then(Path::parent)
+                        .map(|base| base.join(&path))
+                        .unwrap_or_else(|| data_dir.join(&path))
+                });
+            }
+        } else if let Some(value) = line.strip_prefix("DeletionDate=") {
+            deleted = parse_deletion_date(value);
+        }
+    }
+    original.map(|path| (path, deleted))
+}
+
+/// Lists the home Trash under `data_dir`: every payload in
+/// `Trash/files/` paired with its info record when present. Payloads
+/// whose info record points back inside the Trash are treated as
+/// orphans so a tampered record can never make restore loop.
+pub fn list_trash_in(data_dir: &Path) -> Vec<TrashRecord> {
+    let files_dir = data_dir.join("Trash/files");
+    let info_dir = data_dir.join("Trash/info");
+    let mut records: Vec<TrashRecord> = Vec::new();
+    let Ok(payloads) = fs::read_dir(&files_dir) else {
+        return records;
+    };
+    for item in payloads.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        let trashed = item.path();
+        let info_path = info_dir.join(format!("{name}.trashinfo"));
+        let mut record = TrashRecord {
+            name,
+            original: trashed.clone(),
+            trashed,
+            info: None,
+            deleted: None,
+            has_info: false,
+        };
+        if let Ok(text) = fs::read_to_string(&info_path) {
+            if let Some((original, deleted)) = parse_trash_info(&text, data_dir) {
+                let inside = absolute_lexical(&original)
+                    .strip_prefix(absolute_lexical(&files_dir))
+                    .is_ok();
+                record.info = Some(info_path);
+                record.deleted = deleted;
+                if !inside {
+                    record.original = original;
+                    record.has_info = true;
+                }
+            }
+        }
+        records.push(record);
+    }
+    records
+}
+
+pub fn list_trash() -> Result<Vec<TrashRecord>, String> {
+    Ok(list_trash_in(&trash_base_dir()?))
+}
+
+/// Number of items currently in the home Trash (payloads, with or
+/// without an info record).
+pub fn trash_count_in(data_dir: &Path) -> usize {
+    list_trash_in(data_dir).len()
+}
+
+pub fn trash_count() -> usize {
+    trash_base_dir().map_or(0, |data| trash_count_in(&data))
+}
+
+fn check_record_in_trash(record: &TrashRecord, data_dir: &Path) -> Result<(), String> {
+    let files_dir = data_dir.join("Trash/files");
+    match record.trashed.parent() {
+        Some(parent) if same_path(parent, &files_dir) => Ok(()),
+        _ => Err("that item is not in the Trash".into()),
+    }
+}
+
+/// Restores one trashed item to its original path. Refuses when the
+/// destination already exists (never overwrites), when the item has no
+/// usable info record, or when the record points back into the Trash.
+pub fn restore_trash_record_in(record: &TrashRecord, data_dir: &Path) -> Result<PathBuf, String> {
+    check_record_in_trash(record, data_dir)?;
+    if !record.has_info {
+        return Err("the original location of this item is unknown".into());
+    }
+    if fs::symlink_metadata(&record.trashed).is_err() {
+        return Err("the trashed item is missing".into());
+    }
+    let files_dir = data_dir.join("Trash/files");
+    if same_path(&record.original, &record.trashed)
+        || absolute_lexical(&record.original)
+            .strip_prefix(absolute_lexical(&files_dir))
+            .is_ok()
+    {
+        return Err("the original location is inside the Trash".into());
+    }
+    if fs::symlink_metadata(&record.original).is_ok() {
+        return Err(format!(
+            "{} already exists",
+            record.original.to_string_lossy()
+        ));
+    }
+    if let Some(parent) = record.original.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    move_path(&record.trashed, &record.original)?;
+    if let Some(info) = &record.info {
+        let _ = fs::remove_file(info);
+    }
+    Ok(record.original.clone())
+}
+
+pub fn restore_trash_record(record: &TrashRecord) -> Result<PathBuf, String> {
+    restore_trash_record_in(record, &trash_base_dir()?)
+}
+
+/// Deletes one trashed item for good: payload plus its info record.
+/// Symlinks are unlinked, never followed (see [`remove_path`]).
+pub fn delete_trash_record_in(record: &TrashRecord, data_dir: &Path) -> Result<(), String> {
+    check_record_in_trash(record, data_dir)?;
+    remove_path(&record.trashed)?;
+    if let Some(info) = &record.info {
+        let _ = fs::remove_file(info);
+    }
+    Ok(())
+}
+
+pub fn delete_trash_record(record: &TrashRecord) -> Result<(), String> {
+    delete_trash_record_in(record, &trash_base_dir()?)
+}
+
+/// Empties the home Trash under `data_dir`, returning how many items
+/// were removed. Attempts every item; reports the first failure.
+pub fn empty_trash_in(data_dir: &Path) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let mut first_error: Option<String> = None;
+    for record in list_trash_in(data_dir) {
+        match delete_trash_record_in(&record, data_dir) {
+            Ok(()) => removed += 1,
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(err) if removed == 0 => Err(err),
+        Some(err) => Err(format!("emptied {removed} items; {err}")),
+        None => Ok(removed),
+    }
+}
+
+pub fn empty_trash() -> Result<usize, String> {
+    empty_trash_in(&trash_base_dir()?)
+}
+
+/// Finds the trash record for a payload path currently listed in the
+/// Trash (the UI keeps entry paths pointing at payloads).
+pub fn trash_record_for_payload(trashed: &Path) -> Option<TrashRecord> {
+    let data = trash_base_dir().ok()?;
+    list_trash_in(&data)
+        .into_iter()
+        .find(|record| same_path(&record.trashed, trashed))
+}
+
+/// Trash contents as ordinary folder entries for the Files UI: the
+/// display name is the original basename, `modified` is the deletion
+/// time, and `path` stays the payload so previews/open work on the
+/// real bytes. Payloads without an info record show their trash name.
+pub fn read_trash_entries_in(data_dir: &Path) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for record in list_trash_in(data_dir) {
+        let meta = fs::symlink_metadata(&record.trashed).ok();
+        let symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+        let folder = meta
+            .as_ref()
+            .is_some_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        // A symlink to a directory reads as a folder for display (the
+        // payload link itself is what open/restore will move).
+        let folder = folder || (symlink && fs::metadata(&record.trashed).is_ok_and(|m| m.is_dir()));
+        let bytes = if folder {
+            0
+        } else {
+            fs::metadata(&record.trashed)
+                .ok()
+                .filter(|m| m.is_file())
+                .map_or(0, |m| m.len())
+        };
+        let name = record
+            .original
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| record.name.clone())
+            .replace(char::is_control, " ");
+        let modified = record.deleted;
+        entries.push(Entry {
+            path: record.trashed.clone(),
+            name,
+            folder,
+            bytes,
+            size: if folder {
+                String::new()
+            } else {
+                format_size(bytes)
+            },
+            modified,
+            modified_text: modified.map(format_modified).unwrap_or_default(),
+            symlink,
+        });
+    }
+    entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
+    entries
+}
+
+pub fn read_trash_entries() -> Result<Vec<Entry>, String> {
+    Ok(read_trash_entries_in(&trash_base_dir()?))
+}
+
+/// Deletes paths permanently (no Trash round-trip, no undo). Refuses
+/// the file-system root and the Trash directory itself. Returns how
+/// many were deleted plus one error string per failure.
+pub fn delete_permanently(paths: &[PathBuf]) -> (usize, Vec<String>) {
+    let mut deleted = 0usize;
+    let mut errors = Vec::new();
+    for path in paths {
+        if absolute_lexical(path).as_os_str() == "/" {
+            errors.push("the file system root cannot be deleted".into());
+            continue;
+        }
+        if is_trash_files_path(path) {
+            errors.push("empty the Trash from inside the Trash view".into());
+            continue;
+        }
+        match remove_path(path) {
+            Ok(()) => deleted += 1,
+            Err(err) => errors.push(format!("{}: {err}", path.to_string_lossy())),
+        }
+    }
+    (deleted, errors)
 }
 
 pub fn undo_trash(item: &TrashedItem) -> Result<(), String> {
@@ -1916,6 +2304,44 @@ pub fn load_bookmarks(home: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+/// Removes one bookmark from both GTK bookmark files, preserving
+/// every other line verbatim. True when a line was dropped.
+pub fn remove_bookmark(home: &Path, path: &Path) -> bool {
+    let canonical = fs::canonicalize(path).ok();
+    let same = |candidate: &Path| -> bool {
+        candidate == path
+            || (canonical.is_some()
+                && fs::canonicalize(candidate).ok().as_ref() == canonical.as_ref())
+    };
+    let mut removed = false;
+    for relative in [".config/gtk-3.0/bookmarks", ".config/gtk-4.0/bookmarks"] {
+        let file = home.join(relative);
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut kept: Vec<&str> = Vec::new();
+        let mut dropped = false;
+        for line in text.lines() {
+            let uri = line.split_whitespace().next().unwrap_or("");
+            match uri_to_path(uri) {
+                Some(candidate) if same(&candidate) => {
+                    dropped = true;
+                }
+                _ => kept.push(line),
+            }
+        }
+        if dropped {
+            removed = true;
+            let mut out = kept.join("\n");
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            let _ = fs::write(&file, out);
+        }
+    }
+    removed
 }
 
 fn unescape_mount_field(text: &str) -> String {
@@ -2476,6 +2902,111 @@ mod tests {
     }
 
     #[test]
+    fn trash_listing_restore_delete_and_empty() {
+        let root = temp_dir("trash-list");
+        let data = root.join("data");
+        let a = root.join("a.txt");
+        let b = root.join("sub/b.txt");
+        fs::create_dir_all(b.parent().unwrap()).unwrap();
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        move_to_trash_in(&a, &data).unwrap();
+        move_to_trash_in(&b, &data).unwrap();
+        // a second file with the same name gets a distinct payload
+        fs::write(&a, b"a2").unwrap();
+        move_to_trash_in(&a, &data).unwrap();
+
+        let records = list_trash_in(&data);
+        assert_eq!(records.len(), 3);
+        assert_eq!(trash_count_in(&data), 3);
+        assert!(records.iter().all(|r| r.has_info));
+        let entries = read_trash_entries_in(&data);
+        assert_eq!(entries.len(), 3);
+        assert!(entries
+            .iter()
+            .all(|e| e.name == "a.txt" || e.name == "b.txt"));
+        assert!(entries.iter().all(|e| e.modified.is_some()));
+
+        // restore refuses to overwrite an existing destination
+        fs::write(&a, b"blocker").unwrap();
+        let rec_a = records.iter().find(|r| r.original == a).unwrap().clone();
+        assert!(restore_trash_record_in(&rec_a, &data).is_err());
+        fs::remove_file(&a).unwrap();
+        let restored = restore_trash_record_in(&rec_a, &data).unwrap();
+        assert_eq!(restored, a);
+        assert_eq!(fs::read(&a).unwrap(), b"a2");
+        assert_eq!(trash_count_in(&data), 2);
+
+        // permanent delete of one record, then empty the rest
+        let rec_b = list_trash_in(&data)
+            .into_iter()
+            .find(|r| r.original == b)
+            .unwrap();
+        delete_trash_record_in(&rec_b, &data).unwrap();
+        assert!(!rec_b.trashed.exists());
+        assert_eq!(empty_trash_in(&data).unwrap(), 1);
+        assert_eq!(trash_count_in(&data), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn trash_orphans_and_tampered_records_are_safe() {
+        let root = temp_dir("trash-orphan");
+        let data = root.join("data");
+        let files = data.join("Trash/files");
+        let info = data.join("Trash/info");
+        fs::create_dir_all(&files).unwrap();
+        fs::create_dir_all(&info).unwrap();
+        // payload with no info record: listed, deletable, not restorable
+        fs::write(files.join("lonely.txt"), b"x").unwrap();
+        // info record pointing back into the Trash: restore must refuse
+        fs::write(files.join("loop"), b"y").unwrap();
+        fs::write(
+            info.join("loop.trashinfo"),
+            format!(
+                "[Trash Info]\nPath={}\nDeletionDate=2026-01-02T03:04:05\n",
+                percent_encode_path(&files.join("loop"))
+            ),
+        )
+        .unwrap();
+        let records = list_trash_in(&data);
+        assert_eq!(records.len(), 2);
+        let lonely = records.iter().find(|r| r.name == "lonely.txt").unwrap();
+        assert!(!lonely.has_info);
+        assert!(restore_trash_record_in(lonely, &data).is_err());
+        let looped = records.iter().find(|r| r.name == "loop").unwrap();
+        assert!(!looped.has_info);
+        assert!(restore_trash_record_in(looped, &data).is_err());
+        // permanent delete still works for both
+        assert_eq!(empty_trash_in(&data).unwrap(), 2);
+        assert_eq!(trash_count_in(&data), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn deletion_date_parses_and_roundtrips() {
+        let now = parse_deletion_date("2026-12-24T15:04:05").unwrap();
+        assert_eq!(format_modified(now), "2026-12-24 15:04");
+        assert_eq!(
+            parse_deletion_date(&format!(
+                "{}:00",
+                format_modified(now).replacen(' ', "T", 1)
+            )),
+            Some(now - std::time::Duration::from_secs(5))
+        );
+        assert!(parse_deletion_date("2026-13-01T00:00:00").is_none());
+        assert!(parse_deletion_date("garbage").is_none());
+        assert!(parse_deletion_date("2026-01-01").is_none());
+    }
+
+    #[test]
+    fn permanent_delete_refuses_the_root() {
+        let (deleted, errors) = delete_permanently(&[PathBuf::from("/")]);
+        assert_eq!(deleted, 0);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
     fn copy_move_and_unique_names() {
         let root = temp_dir("transfer");
         let src_dir = root.join("src");
@@ -2523,6 +3054,27 @@ mod tests {
             ("My Docs".into(), PathBuf::from("/tmp/My Docs"))
         );
         assert_eq!(bookmarks[1].0, "Raw");
+        // Removing a bookmark drops only its line, in both GTK files.
+        let root = std::env::temp_dir().join(format!("bwliss-bookmarks-{}", std::process::id()));
+        let cfg = root.join(".config/gtk-3.0");
+        fs::create_dir_all(&cfg).unwrap();
+        let keep = "file:///tmp/keep Keep\n";
+        fs::write(
+            cfg.join("bookmarks"),
+            "file:///tmp/My%20Docs My Docs\n/tmp/raw Raw\n",
+        )
+        .unwrap();
+        let cfg4 = root.join(".config/gtk-4.0");
+        fs::create_dir_all(&cfg4).unwrap();
+        fs::write(cfg4.join("bookmarks"), "file:///tmp/keep Keep\n").unwrap();
+        assert!(remove_bookmark(&root, Path::new("/tmp/raw")));
+        assert_eq!(
+            fs::read_to_string(cfg.join("bookmarks")).unwrap(),
+            "file:///tmp/My%20Docs My Docs\n"
+        );
+        assert_eq!(fs::read_to_string(cfg4.join("bookmarks")).unwrap(), keep);
+        assert!(!remove_bookmark(&root, Path::new("/tmp/raw")));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

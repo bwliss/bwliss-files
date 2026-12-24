@@ -12,6 +12,21 @@ impl FilesWindow {
             if let Some((w, h)) = self.preview_dimensions_for(&entry.path) {
                 rows.push(("Dimensions".into(), format!("{w} × {h}")));
             }
+            if self.in_trash_view() {
+                if let Some(record) = ops::trash_record_for_payload(&entry.path) {
+                    rows.push((
+                        "Original path".into(),
+                        if record.has_info {
+                            record.original.to_string_lossy().into_owned()
+                        } else {
+                            "Unknown — no Trash record".into()
+                        },
+                    ));
+                    if let Some(deleted) = record.deleted {
+                        rows.push(("Deleted".into(), format_modified(deleted)));
+                    }
+                }
+            }
             (
                 entry.name.clone(),
                 entry.path.to_string_lossy().into_owned(),
@@ -77,6 +92,9 @@ impl FilesWindow {
             rows,
             open_with: None,
             name_input: None,
+            delete_paths: Vec::new(),
+            delete_infos: Vec::new(),
+            empty_trash: false,
             buttons: vec![DialogButton {
                 label: "Close".into(),
                 choice: DialogChoice::Close,
@@ -208,6 +226,7 @@ impl FilesWindow {
                 }
             }
             DialogChoice::Conflict(resolution) => self.resolve_conflict(resolution),
+            DialogChoice::DeleteForever => self.resolve_delete_forever(),
             DialogChoice::OpenWith => {
                 let Some(data) = self
                     .dialog
@@ -270,6 +289,7 @@ impl FilesWindow {
     }
 
     pub fn tick(&mut self, dt: f32, look: &LookConfig) -> bool {
+        self.dirty |= self.thumbnails.poll();
         let mut animating = false;
         // Motion scale (item 3): every approach-driven rate below runs
         // on dt_m = dt / motion_scale (identity at scale 1.0), snapping
@@ -885,6 +905,20 @@ impl FilesWindow {
                         self.pressed = None;
                         self.dirty = true;
                         return;
+                    }
+                    if let Some(Hit::Place(path)) = hit_click.clone() {
+                        if path == self.trash_files {
+                            self.sidebar_trash_menu((px, py));
+                            self.pressed = None;
+                            return;
+                        }
+                        let is_bookmark = self.bookmarks.iter().any(|(_, p)| p == &path)
+                            && !self.places.iter().any(|(_, _, p)| p == &path);
+                        if is_bookmark {
+                            self.sidebar_bookmark_menu((px, py), &path);
+                            self.pressed = None;
+                            return;
+                        }
                     }
                     if let Some(Hit::Row(index)) = hit_click {
                         let selected = self

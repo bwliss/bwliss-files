@@ -129,7 +129,31 @@ impl FilesWindow {
         self.dirty = true;
     }
 
+    /// True when the active tab is showing the Trash (its entries are
+    /// trash records whose paths point at payloads in `Trash/files/`).
+    pub fn in_trash_view(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|tab| ops::same_path(tab.path(), &self.trash_files))
+    }
+
+    /// Administrator (root) instance: deletions here are permanent
+    /// after a confirmation modal, never a trip through the user's
+    /// Trash (which a root process would litter with root-owned files
+    /// under the preserved `XDG_DATA_HOME`).
+    pub fn root_mode(&self) -> bool {
+        self.admin
+    }
+
     pub fn trash_selection(&mut self) {
+        if self.in_trash_view() {
+            // Delete inside the Trash means delete for good.
+            self.delete_forever_selection();
+            return;
+        }
+        if self.root_mode() {
+            self.confirm_delete_selection();
+            return;
+        }
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
@@ -153,6 +177,7 @@ impl FilesWindow {
             self.push_undo(UndoEntry::Trash(trashed));
         }
         self.reload_dirs(&dirs);
+        self.refresh_trash_label();
         if !errors.is_empty() {
             self.show_error(errors.join("; "));
         } else {
@@ -168,7 +193,360 @@ impl FilesWindow {
         self.dirty = true;
     }
 
+    /// Shift+Delete / "Delete Permanently": immediate permanent
+    /// deletion in a normal instance. In root mode every deletion
+    /// first goes through the confirmation modal instead.
+    pub fn delete_forever_selection(&mut self) {
+        if self.root_mode() {
+            self.confirm_delete_selection();
+            return;
+        }
+        self.delete_permanently_now();
+    }
+
+    fn delete_permanently_now(&mut self) {
+        if self.in_trash_view() {
+            let records = self.selected_trash_records();
+            let mut deleted = 0usize;
+            let mut errors = Vec::new();
+            for record in &records {
+                match ops::delete_trash_record(record) {
+                    Ok(()) => deleted += 1,
+                    Err(err) => errors.push(err),
+                }
+            }
+            self.load_tab(self.active, true);
+            if !errors.is_empty() {
+                self.show_error(errors.join("; "));
+            } else {
+                self.show_snackbar(
+                    if deleted == 1 {
+                        "Deleted permanently".into()
+                    } else {
+                        format!("Deleted {deleted} items permanently")
+                    },
+                    None,
+                );
+            }
+            self.dirty = true;
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let mut dirs = BTreeSet::new();
+        for path in &paths {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent.to_path_buf());
+            }
+        }
+        let (deleted, errors) = ops::delete_permanently(&paths);
+        self.reload_dirs(&dirs);
+        if !errors.is_empty() {
+            self.show_error(errors.join("; "));
+        } else {
+            self.show_snackbar(
+                if deleted == 1 {
+                    "Deleted permanently".into()
+                } else {
+                    format!("Deleted {deleted} items permanently")
+                },
+                None,
+            );
+        }
+        self.dirty = true;
+    }
+
+    /// Trash records for the current selection (payload paths), in
+    /// selection order. Entries that no longer resolve are skipped.
+    pub fn selected_trash_records(&self) -> Vec<ops::TrashRecord> {
+        let mut records = Vec::new();
+        for path in self.selected_paths() {
+            if let Some(record) = ops::trash_record_for_payload(&path) {
+                if !records
+                    .iter()
+                    .any(|r: &ops::TrashRecord| r.trashed == record.trashed)
+                {
+                    records.push(record);
+                }
+            }
+        }
+        records
+    }
+
+    /// Restores the selected trashed items to their original paths.
+    /// Items whose original location is unknown, or whose destination
+    /// now exists, stay in the Trash with an error note.
+    pub fn restore_selection(&mut self) {
+        if !self.in_trash_view() {
+            return;
+        }
+        let records = self.selected_trash_records();
+        if records.is_empty() {
+            return;
+        }
+        let mut restored = 0usize;
+        let mut errors = Vec::new();
+        for record in &records {
+            match ops::restore_trash_record(record) {
+                Ok(_) => restored += 1,
+                Err(err) => errors.push(format!(
+                    "{}: {err}",
+                    record
+                        .original
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| record.name.clone())
+                )),
+            }
+        }
+        self.load_tab(self.active, true);
+        if !errors.is_empty() {
+            self.show_error(errors.join("; "));
+        } else {
+            self.show_snackbar(
+                if restored == 1 {
+                    "Restored 1 item".into()
+                } else {
+                    format!("Restored {restored} items")
+                },
+                None,
+            );
+        }
+        self.dirty = true;
+    }
+
+    /// Restores one payload then opens the restored item (folder:
+    /// navigate, file: open). Used when a trashed entry is activated.
+    /// Returns true when the activation was handled here.
+    pub fn restore_and_open(
+        &mut self,
+        payload: &Path,
+        folder: bool,
+        new_tab: bool,
+        out: &mut Outcome,
+    ) -> bool {
+        let Some(record) = ops::trash_record_for_payload(payload) else {
+            return false;
+        };
+        match ops::restore_trash_record(&record) {
+            Ok(original) => {
+                self.load_tab(self.active, true);
+                if folder {
+                    if new_tab {
+                        self.new_tab(original, true);
+                    } else {
+                        self.navigate(original, out);
+                    }
+                } else if self.chooser {
+                    *out = Outcome::Choose(original);
+                } else {
+                    *out = Outcome::Open(vec![original]);
+                }
+                true
+            }
+            Err(err) => {
+                self.show_error(format!("Could not restore: {err}"));
+                self.load_tab(self.active, true);
+                true
+            }
+        }
+    }
+
+    /// Root-mode (and trash-view menu) confirmation modal before a
+    /// permanent delete. Cancel is the primary button, so Enter/Esc
+    /// can never delete by accident.
+    pub fn confirm_delete_selection(&mut self) {
+        if self.in_trash_view() {
+            let records = self.selected_trash_records();
+            if records.is_empty() {
+                return;
+            }
+            let paths: Vec<PathBuf> = records.iter().map(|r| r.trashed.clone()).collect();
+            let infos: Vec<PathBuf> = records.iter().filter_map(|r| r.info.clone()).collect();
+            self.open_confirm_delete_dialog(paths, infos, false, records.len());
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let count = paths.len();
+        self.open_confirm_delete_dialog(paths, Vec::new(), false, count);
+    }
+
+    /// "Empty Trash…" confirmation modal (always confirmed, in every
+    /// mode: emptying is irreversible by definition).
+    pub fn confirm_empty_trash(&mut self) {
+        let Ok(records) = ops::list_trash() else {
+            return;
+        };
+        if records.is_empty() {
+            self.show_snackbar("The Trash is empty".into(), None);
+            return;
+        }
+        let count = records.len();
+        let paths: Vec<PathBuf> = records.iter().map(|r| r.trashed.clone()).collect();
+        let infos: Vec<PathBuf> = records.iter().filter_map(|r| r.info.clone()).collect();
+        self.open_confirm_delete_dialog(paths, infos, true, count);
+    }
+
+    fn open_confirm_delete_dialog(
+        &mut self,
+        paths: Vec<PathBuf>,
+        infos: Vec<PathBuf>,
+        empty_trash: bool,
+        count: usize,
+    ) {
+        let one_name = if count == 1 {
+            paths
+                .first()
+                .and_then(|p| {
+                    ops::trash_record_for_payload(p)
+                        .and_then(|r| {
+                            r.original
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                        })
+                        .or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (title, text, confirm_label) = if empty_trash {
+            (
+                "Empty Trash?".to_owned(),
+                format!(
+                    "All {count} items in the Trash will be deleted for good. This cannot be undone."
+                ),
+                "Empty Trash".to_owned(),
+            )
+        } else if self.root_mode() && !self.in_trash_view() {
+            (
+                "Delete permanently?".to_owned(),
+                if count == 1 {
+                    format!(
+                        "\u{201c}{one_name}\u{201d} will be deleted for good instead of moved to Trash, because this window is running as administrator. This cannot be undone."
+                    )
+                } else {
+                    format!(
+                        "{count} items will be deleted for good instead of moved to Trash, because this window is running as administrator. This cannot be undone."
+                    )
+                },
+                "Delete Permanently".to_owned(),
+            )
+        } else if count == 1 {
+            (
+                "Delete permanently?".to_owned(),
+                format!("“{one_name}” will be deleted for good. This cannot be undone."),
+                "Delete Permanently".to_owned(),
+            )
+        } else {
+            (
+                "Delete permanently?".to_owned(),
+                format!("{count} items will be deleted for good. This cannot be undone."),
+                "Delete Permanently".to_owned(),
+            )
+        };
+        self.dialog = Some(Dialog {
+            kind: DialogKind::ConfirmDelete,
+            title,
+            text,
+            rows: Vec::new(),
+            open_with: None,
+            name_input: None,
+            delete_paths: paths,
+            delete_infos: infos,
+            empty_trash,
+            buttons: vec![
+                DialogButton {
+                    label: "Cancel".into(),
+                    choice: DialogChoice::Close,
+                    primary: true,
+                    danger: false,
+                },
+                DialogButton {
+                    label: confirm_label,
+                    choice: DialogChoice::DeleteForever,
+                    primary: false,
+                    danger: true,
+                },
+            ],
+        });
+        self.hover = None;
+        self.pressed = None;
+        self.dirty = true;
+    }
+
+    /// Runs a confirmed permanent delete (root mode, trash-view menu,
+    /// or Empty Trash). No undo entry: the items are gone for good.
+    pub fn resolve_delete_forever(&mut self) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let empty_trash = dialog.empty_trash;
+        let mut deleted = 0usize;
+        let mut errors = Vec::new();
+        if empty_trash {
+            match ops::empty_trash() {
+                Ok(count) => deleted = count,
+                Err(err) => errors.push(err),
+            }
+        } else {
+            for path in &dialog.delete_paths {
+                match ops::remove_path(path) {
+                    Ok(()) => deleted += 1,
+                    Err(err) => errors.push(format!("{}: {err}", path.to_string_lossy())),
+                }
+            }
+            for info in &dialog.delete_infos {
+                let _ = fs::remove_file(info);
+            }
+        }
+        let mut dirs = BTreeSet::new();
+        for path in &dialog.delete_paths {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent.to_path_buf());
+            }
+        }
+        if self.in_trash_view() {
+            dirs.insert(self.trash_files.clone());
+        }
+        self.reload_dirs(&dirs);
+        if empty_trash {
+            self.refresh_trash_label();
+        }
+        if !errors.is_empty() {
+            self.show_error(errors.join("; "));
+        } else if empty_trash {
+            self.show_snackbar(
+                if deleted == 1 {
+                    "Trash emptied".into()
+                } else {
+                    format!("Trash emptied ({deleted} items deleted)")
+                },
+                None,
+            );
+        } else {
+            self.show_snackbar(
+                if deleted == 1 {
+                    "Deleted permanently".into()
+                } else {
+                    format!("Deleted {deleted} items permanently")
+                },
+                None,
+            );
+        }
+        self.dirty = true;
+    }
+
     pub fn new_folder(&mut self) {
+        if self.in_trash_view() {
+            self.show_error("Folders cannot be created in the Trash");
+            return;
+        }
         let dir = self.current_path();
         let name = free_folder_name(&dir, "New Folder");
         self.dialog = Some(Dialog {
@@ -183,6 +561,9 @@ impl FilesWindow {
                 anchor: 0,
                 text: name,
             }),
+            delete_paths: Vec::new(),
+            delete_infos: Vec::new(),
+            empty_trash: false,
             buttons: vec![
                 DialogButton {
                     label: "Cancel".into(),
@@ -281,6 +662,9 @@ impl FilesWindow {
                 scroll_target: 0.0,
             }),
             name_input: None,
+            delete_paths: Vec::new(),
+            delete_infos: Vec::new(),
+            empty_trash: false,
             buttons: vec![
                 DialogButton {
                     label: "Cancel".into(),
@@ -330,6 +714,12 @@ impl FilesWindow {
     pub fn paste_into(&mut self, dest: PathBuf) {
         if !dest.is_dir() {
             self.show_error("Destination is not a folder");
+            return;
+        }
+        if self.in_trash_view() {
+            // Pasting into the Trash would strand payloads without
+            // info records; trashing is the menu/keyboard delete path.
+            self.show_error("Items cannot be pasted into the Trash — use Move to Trash instead");
             return;
         }
         let (paths, cut) = match &self.clipboard {
@@ -503,6 +893,9 @@ impl FilesWindow {
             rows: Vec::new(),
             open_with: None,
             name_input: None,
+            delete_paths: Vec::new(),
+            delete_infos: Vec::new(),
+            empty_trash: false,
             buttons: vec![
                 DialogButton {
                     label: "Cancel".into(),
@@ -665,6 +1058,10 @@ impl FilesWindow {
         let has_media = selected
             .iter()
             .any(|entry| !entry.folder && ops::is_media_path(&entry.path));
+        if self.in_trash_view() {
+            self.trash_item_menu(pos, &selected);
+            return;
+        }
         let mut items = vec![MenuItem::action(
             "Open",
             "open_in_new",
@@ -763,9 +1160,128 @@ impl FilesWindow {
             MenuAction::Properties,
         ));
         items.push(MenuItem::sep());
+        if self.root_mode() {
+            items.push(
+                MenuItem::action(
+                    "Delete Permanently…",
+                    "delete",
+                    "Delete",
+                    MenuAction::DeleteForever,
+                )
+                .danger(),
+            );
+        } else {
+            items.push(
+                MenuItem::action("Move to Trash", "delete", "Delete", MenuAction::Trash).danger(),
+            );
+            items.push(
+                MenuItem::action(
+                    "Delete Permanently",
+                    "delete_forever",
+                    "Shift+Delete",
+                    MenuAction::DeleteForever,
+                )
+                .danger(),
+            );
+        }
+        self.open_menu(items, pos);
+    }
+
+    /// Context menu inside the Trash: restore or delete for good.
+    /// Opening an item (menu or double-click) restores it first.
+    pub fn trash_item_menu(&mut self, pos: (f32, f32), selected: &[Entry]) {
+        let records = self.selected_trash_records();
+        let restorable = records.iter().any(|record| record.has_info);
+        let mut items = vec![
+            MenuItem::action("Open", "open_in_new", "Enter", MenuAction::Open),
+            MenuItem::action(
+                "Restore",
+                "settings_backup_restore",
+                "",
+                MenuAction::Restore,
+            )
+            .disabled(!restorable),
+            MenuItem::sep(),
+            MenuItem::action(
+                if selected.len() > 1 {
+                    "Copy paths"
+                } else {
+                    "Copy path"
+                },
+                "content_copy",
+                "",
+                MenuAction::CopyPath,
+            ),
+            MenuItem::action("Properties", "info", "Ctrl+I", MenuAction::Properties),
+            MenuItem::sep(),
+            MenuItem::action(
+                "Delete Permanently…",
+                "delete_forever",
+                "Shift+Delete",
+                MenuAction::DeleteForever,
+            )
+            .danger(),
+        ];
+        let _ = &mut items;
+        self.open_menu(items, pos);
+    }
+
+    /// Background menu inside the Trash: empty it (confirmed), sort,
+    /// refresh. No creation/paste — the Trash is not a folder to write
+    /// into.
+    pub fn trash_background_menu(&mut self, pos: (f32, f32), has_entries: bool) {
+        let count = self.active_tab().map(|tab| tab.shown.len()).unwrap_or(0);
+        let mut items = vec![
+            MenuItem::action("Empty Trash…", "delete_forever", "", MenuAction::EmptyTrash)
+                .disabled(count == 0),
+            MenuItem::action("Select all", "select_all", "Ctrl+A", MenuAction::SelectAll)
+                .disabled(!has_entries),
+            MenuItem::sep(),
+        ];
+        for key in [
+            SortKey::Name,
+            SortKey::Kind,
+            SortKey::Size,
+            SortKey::Modified,
+        ] {
+            let label = match key {
+                SortKey::Name => "Name",
+                SortKey::Kind => "Kind",
+                SortKey::Size => "Size",
+                SortKey::Modified => "Modified",
+            };
+            items.push(
+                MenuItem::action(
+                    &format!("Sort by {label}"),
+                    "sort",
+                    "",
+                    MenuAction::Sort(key),
+                )
+                .checked(self.prefs.sort_key == key),
+            );
+        }
         items.push(
-            MenuItem::action("Move to Trash", "delete", "Delete", MenuAction::Trash).danger(),
+            MenuItem::action(
+                "Reverse sort order",
+                "swap_vert",
+                "",
+                MenuAction::SortReverse,
+            )
+            .checked(self.prefs.sort_desc),
         );
+        items.push(MenuItem::sep());
+        items.push(MenuItem::action(
+            "Refresh",
+            "refresh",
+            "F5",
+            MenuAction::Refresh,
+        ));
+        items.push(MenuItem::action(
+            "Properties",
+            "info",
+            "Ctrl+I",
+            MenuAction::Properties,
+        ));
         self.open_menu(items, pos);
     }
 
@@ -774,6 +1290,10 @@ impl FilesWindow {
             .active_tab()
             .is_some_and(|tab| !tab.selected.is_empty());
         let has_entries = self.active_tab().is_some_and(|tab| !tab.shown.is_empty());
+        if self.in_trash_view() {
+            self.trash_background_menu(pos, has_entries);
+            return;
+        }
         let mut items = vec![
             MenuItem::action(
                 "New folder",
@@ -967,9 +1487,28 @@ impl FilesWindow {
             "F5",
             MenuAction::Refresh,
         ));
-        if has_selection {
+        if has_selection && self.root_mode() {
+            items.push(
+                MenuItem::action(
+                    "Delete Permanently…",
+                    "delete",
+                    "Delete",
+                    MenuAction::DeleteForever,
+                )
+                .danger(),
+            );
+        } else if has_selection {
             items.push(
                 MenuItem::action("Move to Trash", "delete", "Delete", MenuAction::Trash).danger(),
+            );
+            items.push(
+                MenuItem::action(
+                    "Delete Permanently",
+                    "delete_forever",
+                    "Shift+Delete",
+                    MenuAction::DeleteForever,
+                )
+                .danger(),
             );
         }
         items.push(MenuItem::action(
@@ -995,6 +1534,44 @@ impl FilesWindow {
         self.popup_pressed = None;
         self.hover = None;
         self.dirty = true;
+    }
+
+    /// Right-click on a sidebar bookmark row: open it or remove the
+    /// bookmark (libglint `ContextMenu` popup via `open_menu`).
+    pub fn sidebar_bookmark_menu(&mut self, pos: (f32, f32), path: &Path) {
+        self.sidebar_menu_path = Some(path.to_path_buf());
+        let label = self
+            .bookmarks
+            .iter()
+            .find(|(_, p)| p == path)
+            .map(|(label, _)| label.clone())
+            .unwrap_or_else(|| path_title(path, &self.home));
+        let items = vec![
+            MenuItem::action("Open", "open_in_new", "", MenuAction::OpenPlace),
+            MenuItem::sep(),
+            MenuItem::action(
+                &format!("Remove “{label}”"),
+                "bookmark_remove",
+                "",
+                MenuAction::RemoveBookmark,
+            )
+            .danger(),
+        ];
+        self.open_menu(items, pos);
+    }
+
+    /// Right-click on the sidebar Trash row: open it or empty it.
+    pub fn sidebar_trash_menu(&mut self, pos: (f32, f32)) {
+        self.sidebar_menu_path = Some(self.trash_files.clone());
+        let empty = ops::trash_count();
+        let items = vec![
+            MenuItem::action("Open Trash", "delete", "", MenuAction::OpenPlace),
+            MenuItem::sep(),
+            MenuItem::action("Empty Trash…", "delete_forever", "", MenuAction::EmptyTrash)
+                .danger()
+                .disabled(empty == 0 || self.admin),
+        ];
+        self.open_menu(items, pos);
     }
 
     pub fn open_menu(&mut self, items: Vec<MenuItem>, pos: (f32, f32)) {
@@ -1158,7 +1735,7 @@ impl FilesWindow {
             popup.set_focus(entry);
         }
         let mut scene = Scene::new([0.0; 4]);
-        let glass = look.files_background_alpha().clamp(0.72, 0.96);
+        let glass = look.files_background_alpha().clamp(0.72, 0.94);
         popup.paint(&mut scene, scale, &metrics, theme, glass);
         Some(scene)
     }
@@ -1288,7 +1865,16 @@ impl FilesWindow {
             }
             MenuAction::Rename => self.start_rename(),
             MenuAction::CopyPath => {
-                let paths = self.selected_paths();
+                // In the Trash the useful path is the original one the
+                // item restores to, not its payload bookkeeping path.
+                let paths = if self.in_trash_view() {
+                    self.selected_trash_records()
+                        .iter()
+                        .map(|record| record.original.clone())
+                        .collect::<Vec<_>>()
+                } else {
+                    self.selected_paths()
+                };
                 if paths.is_empty() {
                     return;
                 }
@@ -1407,8 +1993,30 @@ impl FilesWindow {
                 }
             }
             MenuAction::BookmarkCurrent => self.add_bookmark_current(),
+            MenuAction::RemoveBookmark => {
+                if let Some(path) = self.sidebar_menu_path.take() {
+                    self.remove_bookmark(&path);
+                }
+            }
+            MenuAction::OpenPlace => {
+                if let Some(path) = self.sidebar_menu_path.take() {
+                    self.navigate(path, out);
+                }
+            }
             MenuAction::Properties => self.open_properties(),
             MenuAction::Trash => self.trash_selection(),
+            MenuAction::DeleteForever => {
+                // Menu clicks inside the Trash (and every root-mode
+                // delete) confirm first; keyboard Shift+Delete in a
+                // normal folder deletes immediately.
+                if self.in_trash_view() {
+                    self.confirm_delete_selection();
+                } else {
+                    self.delete_forever_selection();
+                }
+            }
+            MenuAction::Restore => self.restore_selection(),
+            MenuAction::EmptyTrash => self.confirm_empty_trash(),
             MenuAction::NewFolder => self.new_folder(),
             MenuAction::Paste => {
                 let dest = self.current_path();

@@ -12,6 +12,10 @@ fn key_text_len(key: &glint::text_input::TextInputKey) -> usize {
 
 impl FilesWindow {
     pub fn start_rename(&mut self) {
+        if self.in_trash_view() {
+            self.show_error("Items in the Trash cannot be renamed — restore one first");
+            return;
+        }
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -745,6 +749,7 @@ impl FilesWindow {
             Keysym::Menu => {
                 self.background_or_item_menu_key();
             }
+            Keysym::Delete if shift => self.delete_forever_selection(),
             Keysym::Delete => self.trash_selection(),
             Keysym::BackSpace => {
                 let has_query = self.active_tab().is_some_and(|tab| !tab.query.is_empty());

@@ -55,6 +55,28 @@ impl App {
                 places.push((name.to_owned(), icon, path));
             }
         }
+        // Trash place. A normal instance creates the freedesktop
+        // directories on demand; an administrator instance must not
+        // create root-owned directories inside the user's data home,
+        // so it only browses a Trash that already exists.
+        let trash_files =
+            ops::trash_files_dir().unwrap_or_else(|_| home.join(".local/share/Trash/files"));
+        if !self.admin {
+            let _ = fs::create_dir_all(&trash_files);
+            if let Ok(info_dir) = ops::trash_info_dir() {
+                let _ = fs::create_dir_all(info_dir);
+            }
+        }
+        let trash_files = fs::canonicalize(&trash_files).unwrap_or(trash_files);
+        let trash_label = {
+            let count = ops::trash_count();
+            if count > 0 {
+                format!("Trash ({count})")
+            } else {
+                "Trash".to_owned()
+            }
+        };
+        places.push((trash_label, "delete", trash_files.clone()));
         places.push(("File system".to_owned(), "hard_drive", PathBuf::from("/")));
         let bookmarks = ops::load_bookmarks(&home);
         let (mounts, network) = ops::load_mounts();
@@ -102,12 +124,14 @@ impl App {
             .create_target(surface, true, 1024, 660, 1.)
             .map_err(|e| e.to_string())?;
         let mut files = FilesWindow {
+            thumbnails: Default::default(),
             target,
             window,
             dirty: true,
             configured: false,
             presented: false,
             home,
+            trash_files,
             places,
             bookmarks,
             mounts,
@@ -133,6 +157,7 @@ impl App {
             pointer_down: false,
             current_modifiers: Modifiers::default(),
             layout_scale: 1.0,
+            sidebar_menu_path: None,
             click_record: None,
             drag_candidate: None,
             drag: None,

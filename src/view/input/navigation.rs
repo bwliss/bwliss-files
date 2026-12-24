@@ -417,6 +417,9 @@ impl FilesWindow {
         else {
             return;
         };
+        if self.in_trash_view() && self.restore_and_open(&entry.path, entry.folder, new_tab, out) {
+            return;
+        }
         if entry.folder {
             if new_tab {
                 self.new_tab(entry.path, true);
@@ -448,6 +451,10 @@ impl FilesWindow {
             .is_some_and(|(old, at)| old == index && at.elapsed() < Duration::from_millis(450));
         if double || self.prefs.single_click {
             self.click_record = None;
+            if self.in_trash_view() && self.restore_and_open(&entry.path, entry.folder, false, out)
+            {
+                return;
+            }
             if entry.folder {
                 self.navigate(entry.path, out);
             } else if self.chooser {
@@ -487,6 +494,33 @@ impl FilesWindow {
         }
         self.show_snackbar(format!("Added “{label}” to bookmarks"), None);
         self.dirty = true;
+    }
+
+    /// Removes a bookmark (sidebar right-click): drops it from the
+    /// list and from both GTK bookmark files.
+    pub fn remove_bookmark(&mut self, path: &Path) {
+        let Some(pos) = self.bookmarks.iter().position(|(_, p)| p == path) else {
+            return;
+        };
+        let (label, _) = self.bookmarks.remove(pos);
+        ops::remove_bookmark(&self.home, path);
+        self.show_snackbar(format!("Removed “{label}” from bookmarks"), None);
+        self.dirty = true;
+    }
+
+    /// Rebuilds the sidebar Trash label with the live item count.
+    pub fn refresh_trash_label(&mut self) {
+        let count = ops::trash_count();
+        let label = if count > 0 {
+            format!("Trash ({count})")
+        } else {
+            "Trash".to_owned()
+        };
+        for place in &mut self.places {
+            if place.2 == self.trash_files {
+                place.0 = label.clone();
+            }
+        }
     }
 
     pub fn sync_external_prefs(&mut self, incoming: FilesPrefs) {

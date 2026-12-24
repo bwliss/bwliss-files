@@ -195,6 +195,11 @@ pub enum MenuAction {
     OpenInZedHere,
     Properties,
     Trash,
+    DeleteForever,
+    Restore,
+    EmptyTrash,
+    RemoveBookmark,
+    OpenPlace,
     NewFolder,
     Paste,
     SelectAll,
@@ -282,6 +287,7 @@ pub enum DialogChoice {
     Conflict(ConflictResolution),
     OpenWith,
     CreateFolder,
+    DeleteForever,
 }
 
 #[derive(Clone)]
@@ -298,6 +304,7 @@ enum DialogKind {
     Conflict,
     OpenWith,
     NameFolder,
+    ConfirmDelete,
 }
 
 /// One app offered by the Open With dialog.
@@ -341,6 +348,12 @@ pub struct Dialog {
     buttons: Vec<DialogButton>,
     open_with: Option<OpenWithData>,
     name_input: Option<NameInputData>,
+    /// Payloads/paths a confirmed permanent delete removes.
+    delete_paths: Vec<PathBuf>,
+    /// `.trashinfo` records a confirmed permanent delete removes too.
+    delete_infos: Vec<PathBuf>,
+    /// The confirm dialog empties the whole Trash (wording/snackbar).
+    empty_trash: bool,
 }
 
 impl Dialog {
@@ -379,9 +392,10 @@ impl Dialog {
     pub fn cancel_choice(&self) -> DialogChoice {
         match self.kind {
             DialogKind::Conflict => DialogChoice::Conflict(ConflictResolution::Cancel),
-            DialogKind::Properties | DialogKind::OpenWith | DialogKind::NameFolder => {
-                DialogChoice::Close
-            }
+            DialogKind::Properties
+            | DialogKind::OpenWith
+            | DialogKind::NameFolder
+            | DialogKind::ConfirmDelete => DialogChoice::Close,
         }
     }
 }
@@ -547,6 +561,7 @@ pub(super) enum Outcome {
 }
 
 pub(super) struct FilesWindow {
+    thumbnails: glint::thumbnails::Thumbnails,
     // Release the Vulkan target before destroying its native window.
     pub target: SurfaceTarget,
     pub window: Window,
@@ -554,8 +569,13 @@ pub(super) struct FilesWindow {
     pub configured: bool,
     presented: bool,
     home: PathBuf,
+    /// Canonical home Trash `files/` directory; a tab on this path is
+    /// the Trash view (entries are trash records, not raw payloads).
+    trash_files: PathBuf,
     places: Vec<(String, &'static str, PathBuf)>,
     bookmarks: Vec<(String, PathBuf)>,
+    /// Sidebar row a context menu was opened for (bookmark/trash menus).
+    sidebar_menu_path: Option<PathBuf>,
     mounts: Vec<(String, PathBuf)>,
     network: Vec<(String, PathBuf)>,
     sections_open: [FoldTween; 4],
