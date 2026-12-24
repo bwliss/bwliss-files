@@ -5,7 +5,6 @@ use super::*;
 use crate::render::icon_vcenter;
 
 impl FilesWindow {
-
     fn tooltip_label_for(&self, hit: &Hit) -> Option<&'static str> {
         match hit {
             Hit::SidebarToggle => Some("Sidebar (Ctrl+B)"),
@@ -52,7 +51,13 @@ impl FilesWindow {
         let dp = |v: f32| v * scale;
         // Corner-scaled radius for card-sized radii (v >= 8), through the
         // local scale so the narrow-window cap still applies.
-        let rad = |v: f32| if v >= 8.0 { dp(v) * look.corner_scale } else { dp(v) };
+        let rad = |v: f32| {
+            if v >= 8.0 {
+                dp(v) * look.corner_scale
+            } else {
+                dp(v)
+            }
+        };
         let ink = rgb(theme.on_surface);
         let dim = rgb(theme.on_surface_variant);
         let accent = rgb(theme.primary);
@@ -88,11 +93,7 @@ impl FilesWindow {
         };
         let preview_w = if narrow { 0.0 } else { self.preview_w.max(0.0) };
         let chooser_h = if self.chooser { dp(58.) } else { 0.0 };
-        let content_x = if narrow {
-            dp(12.)
-        } else {
-            dock_w.max(dp(12.))
-        };
+        let content_x = if narrow { dp(12.) } else { dock_w.max(dp(12.)) };
         let content_right = w - dp(12.) - preview_w;
         // Administrator banner strip (root instance only), between the tab
         // strip and the content pane, like Nautilus's admin warning.
@@ -106,7 +107,8 @@ impl FilesWindow {
             h: (content_bottom - content_y).max(dp(60.)),
         };
         let drawer_overlay = narrow && drawer_w > 0.5;
-        let overlay_open = self.dialog.is_some() || self.dialog_closing.is_some() || self.menu.is_some();
+        let overlay_open =
+            self.dialog.is_some() || self.dialog_closing.is_some() || self.menu.is_some();
 
         let mut regions: Vec<(Rect, Hit)> = Vec::new();
         let mut visible_items: Vec<(usize, Rect)> = Vec::new();
@@ -187,12 +189,12 @@ impl FilesWindow {
             disabled_ink: with_alpha(dim, 0.34),
         };
         let toolbar_btn = |scene: &mut Scene,
-                               rect: Rect,
-                               hit: &Hit,
-                               glyph: &'static str,
-                               active: bool,
-                               enabled: bool,
-                               regions: &mut Vec<(Rect, Hit)>| {
+                           rect: Rect,
+                           hit: &Hit,
+                           glyph: &'static str,
+                           active: bool,
+                           enabled: bool,
+                           regions: &mut Vec<(Rect, Hit)>| {
             let button = glint::navigation::ToolbarButton {
                 icon: glyph,
                 label: "",
@@ -272,7 +274,15 @@ impl FilesWindow {
                 w: btn,
                 h: btn,
             };
-            toolbar_btn(&mut scene, rect, &hit, glyph_name, false, enabled, &mut regions);
+            toolbar_btn(
+                &mut scene,
+                rect,
+                &hit,
+                glyph_name,
+                false,
+                enabled,
+                &mut regions,
+            );
             nav_x_cur += btn + dp(2.);
         }
 
@@ -318,7 +328,15 @@ impl FilesWindow {
                 w: btn,
                 h: btn,
             };
-            toolbar_btn(&mut scene, rect, hit, glyph_name, *active, *enabled, &mut regions);
+            toolbar_btn(
+                &mut scene,
+                rect,
+                hit,
+                glyph_name,
+                *active,
+                *enabled,
+                &mut regions,
+            );
             if matches!(hit, Hit::HeaderMore) {
                 layout.more = Some(rect);
             }
@@ -393,7 +411,12 @@ impl FilesWindow {
                     w: cw,
                     h: chip_h,
                 };
-                rounded(&mut scene, rect, look.pill(chip_h), with_alpha(high, 0.4 * op));
+                rounded(
+                    &mut scene,
+                    rect,
+                    look.pill(chip_h),
+                    with_alpha(high, 0.4 * op),
+                );
                 if cw > dp(34.) {
                     icon(
                         &mut scene,
@@ -425,7 +448,12 @@ impl FilesWindow {
                 .max(av(press_anim, &close_hit));
             if index != self.active && ht > 0.01 {
                 let radius = look.pill(chip_h);
-                rounded(&mut scene, *rect, radius, with_alpha(ink, 0.08 * ht * enter));
+                rounded(
+                    &mut scene,
+                    *rect,
+                    radius,
+                    with_alpha(ink, 0.08 * ht * enter),
+                );
             }
             let title = path_title(tab.path(), &self.home);
             let is_active = index == self.active;
@@ -450,17 +478,19 @@ impl FilesWindow {
                 scene.icon_fill(1.0);
             }
             if rect.w > dp(62.) {
-                let show_close = rect.w > dp(84.) && (is_active || ht > 0.05 || self.tabs.len() > 1);
-                let title_width = (rect.w - if show_close { dp(62.) } else { dp(40.) }).max(dp(10.));
+                let show_close =
+                    rect.w > dp(84.) && (is_active || ht > 0.05 || self.tabs.len() > 1);
+                let title_width =
+                    (rect.w - if show_close { dp(62.) } else { dp(40.) }).max(dp(10.));
                 label(
                     &mut scene,
                     rect.x + dp(31.),
                     rect.cy(),
-                     &title,
-                     title_width,
-                     with_alpha(if is_active { ink } else { dim }, enter),
-                     TypeRole::LabelLarge,
-                 );
+                    &title,
+                    title_width,
+                    with_alpha(if is_active { ink } else { dim }, enter),
+                    TypeRole::LabelLarge,
+                );
             }
             regions.push((*rect, hit));
             if rect.w > dp(84.) && (is_active || ht > 0.05 || self.tabs.len() > 1) {
@@ -486,7 +516,14 @@ impl FilesWindow {
                     close_rect.cy(),
                     "close",
                     glint::navigation::hover_grown_icon_size(dp(15.), close_ht, 0.0),
-                    with_alpha(if is_active { dim } else { with_alpha(dim, 0.72) }, enter),
+                    with_alpha(
+                        if is_active {
+                            dim
+                        } else {
+                            with_alpha(dim, 0.72)
+                        },
+                        enter,
+                    ),
                 );
                 scene.icon_fill(1.0);
                 regions.push((close_rect, close_hit));
@@ -522,7 +559,12 @@ impl FilesWindow {
                 w: (content_right - content_x).max(dp(80.)),
                 h: banner_h,
             };
-            rounded(&mut scene, banner, look.pill(banner.h), with_alpha(error_container, 0.92));
+            rounded(
+                &mut scene,
+                banner,
+                look.pill(banner.h),
+                with_alpha(error_container, 0.92),
+            );
             icon(
                 &mut scene,
                 banner.x + dp(18.),
@@ -582,28 +624,28 @@ impl FilesWindow {
 
             if tab.pending.is_some() && shown.is_empty() {
                 if tab_loading_visible(tab) {
-                scene.loading_indicator(
-                    content.cx(),
-                    content.y + content.h * 0.44,
-                    dp(56.),
-                    self.loading_phase,
-                    accent,
-                    Some(with_alpha(accent_container, 0.85)),
-                );
-                let msg = "Loading…";
-                scene.text_anchored(
-                    content.cx(),
-                    text_vcenter(
-                        content.y + content.h * 0.44 + dp(46.),
+                    scene.loading_indicator(
+                        content.cx(),
+                        content.y + content.h * 0.44,
+                        dp(56.),
+                        self.loading_phase,
+                        accent,
+                        Some(with_alpha(accent_container, 0.85)),
+                    );
+                    let msg = "Loading…";
+                    scene.text_anchored(
+                        content.cx(),
+                        text_vcenter(
+                            content.y + content.h * 0.44 + dp(46.),
+                            role_size(look, TypeRole::BodyMedium),
+                        ),
+                        msg,
                         role_size(look, TypeRole::BodyMedium),
-                    ),
-                    msg,
-                    role_size(look, TypeRole::BodyMedium),
-                    role_weight(TypeRole::BodyMedium),
-                    dim,
-                    FontFamily::Sans,
-                    TextAnchor::Center,
-                );
+                        role_weight(TypeRole::BodyMedium),
+                        dim,
+                        FontFamily::Sans,
+                        TextAnchor::Center,
+                    );
                 }
             } else if let Some(err) = &tab.error {
                 let is_perm = matches!(err, FolderError::PermissionDenied { .. });
@@ -727,10 +769,7 @@ impl FilesWindow {
                         &mut scene,
                         btn_rect,
                         look.pill(btn_h),
-                        with_alpha(
-                            if is_perm { on_accent_container } else { ink },
-                            0.1 * ht,
-                        ),
+                        with_alpha(if is_perm { on_accent_container } else { ink }, 0.1 * ht),
                     );
                 }
                 let pt = av(press_anim, &btn_hit);
@@ -775,7 +814,11 @@ impl FilesWindow {
                 glint::feedback::paint_empty_state(
                     &mut scene,
                     content,
-                    if tab.query.is_empty() { "folder_open" } else { "search" },
+                    if tab.query.is_empty() {
+                        "folder_open"
+                    } else {
+                        "search"
+                    },
                     &title_text,
                     body,
                     &glint::feedback::EmptyStateStyle {
@@ -801,8 +844,18 @@ impl FilesWindow {
                 let mut sizes = Vec::with_capacity(shown.len());
                 let mut modifieds = Vec::with_capacity(shown.len());
                 let mut kinds = Vec::with_capacity(shown.len());
-                let mut meta: Vec<(usize, &'static str, glint::render::Rgba, f32, f32, f32, bool, bool, bool, bool)> =
-                    Vec::with_capacity(shown.len());
+                let mut meta: Vec<(
+                    usize,
+                    &'static str,
+                    glint::render::Rgba,
+                    f32,
+                    f32,
+                    f32,
+                    bool,
+                    bool,
+                    bool,
+                    bool,
+                )> = Vec::with_capacity(shown.len());
                 for slot in 0..shown.len() {
                     let i = shown[slot];
                     let Some(entry) = entries.get(i) else {
@@ -810,7 +863,9 @@ impl FilesWindow {
                         sizes.push(String::new());
                         modifieds.push(String::new());
                         kinds.push(String::new());
-                        meta.push((slot, "", [0.0; 4], 0.0, 0.0, 0.0, false, false, false, false));
+                        meta.push((
+                            slot, "", [0.0; 4], 0.0, 0.0, 0.0, false, false, false, false,
+                        ));
                         continue;
                     };
                     names.push(entry.name.clone());
@@ -825,10 +880,13 @@ impl FilesWindow {
                         Category::Pdf => rgb(theme.error),
                         Category::Text | Category::Other => dim,
                     };
-                    let sel_t = select_anim
-                        .get(&entry.path)
-                        .copied()
-                        .unwrap_or(if total_selected.contains(&slot) { 1.0 } else { 0.0 });
+                    let sel_t = select_anim.get(&entry.path).copied().unwrap_or(
+                        if total_selected.contains(&slot) {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                    );
                     let hit = Hit::Row(slot);
                     let ht = av(hover_anim, &hit);
                     let pt = av(press_anim, &hit);
@@ -861,42 +919,59 @@ impl FilesWindow {
                 let items: Vec<glint::files_ui::FileItem<'_>> = meta
                     .iter()
                     .enumerate()
-                    .map(|(slot, &(id, icon_glyph, cat_color, sel_t, hover, press, cut, hidden, drop, symlink))| {
-                        let entry = entries.get(shown.get(slot).copied().unwrap_or(usize::MAX));
-                        let join_up = total_selected.contains(&slot)
-                            && slot > 0
-                            && total_selected.contains(&(slot - 1));
-                        let join_down = total_selected.contains(&slot)
-                            && slot + 1 < shown.len()
-                            && total_selected.contains(&(slot + 1));
-                        let rename_edit = rename.filter(|edit| edit.index == slot).map(|edit| {
-                            glint::files_ui::FileItemEdit {
-                                text: edit.text.as_str(),
-                                cursor: edit.cursor,
-                                anchor: edit.sel_start.unwrap_or(edit.cursor),
-                                caret_visible,
+                    .map(
+                        |(
+                            slot,
+                            &(
+                                id,
+                                icon_glyph,
+                                cat_color,
+                                sel_t,
+                                hover,
+                                press,
+                                cut,
+                                hidden,
+                                drop,
+                                symlink,
+                            ),
+                        )| {
+                            let entry = entries.get(shown.get(slot).copied().unwrap_or(usize::MAX));
+                            let join_up = total_selected.contains(&slot)
+                                && slot > 0
+                                && total_selected.contains(&(slot - 1));
+                            let join_down = total_selected.contains(&slot)
+                                && slot + 1 < shown.len()
+                                && total_selected.contains(&(slot + 1));
+                            let rename_edit =
+                                rename.filter(|edit| edit.index == slot).map(|edit| {
+                                    glint::files_ui::FileItemEdit {
+                                        text: edit.text.as_str(),
+                                        cursor: edit.cursor,
+                                        anchor: edit.sel_start.unwrap_or(edit.cursor),
+                                        caret_visible,
+                                    }
+                                });
+                            glint::files_ui::FileItem {
+                                id,
+                                name: names.get(slot).map_or("", String::as_str),
+                                icon: icon_glyph,
+                                category_color: cat_color,
+                                size: sizes.get(slot).map_or("", String::as_str),
+                                modified: modifieds.get(slot).map_or("", String::as_str),
+                                kind: kinds.get(slot).map_or("", String::as_str),
+                                sel_t,
+                                hover,
+                                press,
+                                cut,
+                                hidden,
+                                symlink,
+                                drop_target: drop && entry.is_some_and(|e| e.folder),
+                                join_up,
+                                join_down,
+                                rename: rename_edit,
                             }
-                        });
-                        glint::files_ui::FileItem {
-                            id,
-                            name: names.get(slot).map_or("", String::as_str),
-                            icon: icon_glyph,
-                            category_color: cat_color,
-                            size: sizes.get(slot).map_or("", String::as_str),
-                            modified: modifieds.get(slot).map_or("", String::as_str),
-                            kind: kinds.get(slot).map_or("", String::as_str),
-                            sel_t,
-                            hover,
-                            press,
-                            cut,
-                            hidden,
-                            symlink,
-                            drop_target: drop && entry.is_some_and(|e| e.folder),
-                            join_up,
-                            join_down,
-                            rename: rename_edit,
-                        }
-                    })
+                        },
+                    )
                     .collect();
                 let sort_key = match self.prefs.sort_key {
                     SortKey::Name => glint::files_ui::FileSortKey::Name,
@@ -911,8 +986,8 @@ impl FilesWindow {
                     Hit::Sort(SortKey::Kind) => Some(3),
                     _ => None,
                 });
-                let scrollbar_hover = self.hover == Some(Hit::ContentScrollbar)
-                    || self.scrollbar_drag.is_some();
+                let scrollbar_hover =
+                    self.hover == Some(Hit::ContentScrollbar) || self.scrollbar_drag.is_some();
                 let input = glint::files_ui::FileViewInput {
                     items: &items,
                     viewport,
@@ -1243,7 +1318,12 @@ impl FilesWindow {
                 }
                 let ht = av(hover_anim, &hit);
                 if ht > 0.01 {
-                    rounded(&mut scene, rect, look.pill(rect.h), with_alpha(highest, 0.7 * ht));
+                    rounded(
+                        &mut scene,
+                        rect,
+                        look.pill(rect.h),
+                        with_alpha(highest, 0.7 * ht),
+                    );
                 }
                 scene.text_anchored(
                     rect.cx(),
@@ -1324,11 +1404,24 @@ impl FilesWindow {
             if let Some(dialog) = dialog_ref {
                 rounded(
                     &mut ov,
-                    Rect { x: 0.0, y: 0.0, w, h },
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w,
+                        h,
+                    },
                     0.0,
                     [0.0, 0.0, 0.0, 0.30 * modal_frame.scrim],
                 );
-                regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::ModalScrim));
+                regions.push((
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w,
+                        h,
+                    },
+                    Hit::ModalScrim,
+                ));
                 let regions_before = regions.len();
                 let mut content = Scene::new([0.0; 4]);
                 let (card, radius) = self.draw_dialog(
@@ -1359,7 +1452,15 @@ impl FilesWindow {
             // failed.
             if !self.menu_popup_active {
                 if let Some(menu) = &self.menu {
-                    regions.push((Rect { x: 0.0, y: 0.0, w, h }, Hit::MenuScrim));
+                    regions.push((
+                        Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w,
+                            h,
+                        },
+                        Hit::MenuScrim,
+                    ));
                     self.draw_menu(
                         &mut ov,
                         menu,

@@ -196,7 +196,12 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    pub fn handle_axis(&mut self, horizontal: &AxisScroll, vertical: &AxisScroll, source: Option<AxisSource>) {
+    pub fn handle_axis(
+        &mut self,
+        horizontal: &AxisScroll,
+        vertical: &AxisScroll,
+        source: Option<AxisSource>,
+    ) {
         if self.dialog.as_ref().is_some_and(|d| d.open_with.is_some()) {
             let steps = if vertical.value120 != 0 {
                 vertical.value120 as f32 / 120.0
@@ -208,11 +213,7 @@ impl FilesWindow {
                 0.0
             };
             if steps != 0.0 {
-                if let Some(data) = self
-                    .dialog
-                    .as_mut()
-                    .and_then(|d| d.open_with.as_mut())
-                {
+                if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut()) {
                     let max = data.apps.len().saturating_sub(4) as f32;
                     data.scroll_target = (data.scroll_target + steps).clamp(0.0, max);
                 }
@@ -225,14 +226,12 @@ impl FilesWindow {
         }
         if self.current_modifiers.ctrl {
             if vertical.value120 != 0 || vertical.absolute != 0.0 || vertical.discrete != 0 {
-                let direction = if vertical.value120 > 0
-                    || vertical.absolute > 0.0
-                    || vertical.discrete > 0
-                {
-                    -1.0
-                } else {
-                    1.0
-                };
+                let direction =
+                    if vertical.value120 > 0 || vertical.absolute > 0.0 || vertical.discrete > 0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
                 self.zoom_icon_size(direction);
             }
             return;
@@ -245,10 +244,7 @@ impl FilesWindow {
             self.dirty = true;
             return;
         }
-        let touchpad = matches!(
-            source,
-            Some(AxisSource::Finger | AxisSource::Continuous)
-        );
+        let touchpad = matches!(source, Some(AxisSource::Finger | AxisSource::Continuous));
         let (px, py) = self.pointer_pos;
         if self.layout.path_max_scroll > 0.0 && self.layout.path_bar.contains(px, py) {
             let delta = if touchpad {
@@ -404,14 +400,8 @@ impl FilesWindow {
                 Confirm,
             }
             let mut act = DialogAct::None;
-            let is_name_folder = self
-                .dialog
-                .as_ref()
-                .is_some_and(|d| d.name_input.is_some());
-            let is_open_with = self
-                .dialog
-                .as_ref()
-                .is_some_and(|d| d.open_with.is_some());
+            let is_name_folder = self.dialog.as_ref().is_some_and(|d| d.name_input.is_some());
+            let is_open_with = self.dialog.as_ref().is_some_and(|d| d.open_with.is_some());
             if is_name_folder {
                 match event.keysym {
                     Keysym::Escape => act = DialogAct::Cancel,
@@ -435,10 +425,7 @@ impl FilesWindow {
                         self.open_with_pick(last);
                     }
                     Keysym::space => {
-                        if let Some(data) = self
-                            .dialog
-                            .as_mut()
-                            .and_then(|d| d.open_with.as_mut())
+                        if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut())
                         {
                             data.always = !data.always;
                         }
@@ -496,9 +483,9 @@ impl FilesWindow {
                             .map(|(index, _)| index)
                             .collect();
                         if !selectable.is_empty() {
-                            let current = menu
-                                .focus
-                                .and_then(|focus| selectable.iter().position(|&index| index == focus));
+                            let current = menu.focus.and_then(|focus| {
+                                selectable.iter().position(|&index| index == focus)
+                            });
                             let next = match current {
                                 Some(pos) => selectable[(pos + 1) % selectable.len()],
                                 None => selectable[0],
@@ -519,11 +506,13 @@ impl FilesWindow {
                             .map(|(index, _)| index)
                             .collect();
                         if !selectable.is_empty() {
-                            let current = menu
-                                .focus
-                                .and_then(|focus| selectable.iter().position(|&index| index == focus));
+                            let current = menu.focus.and_then(|focus| {
+                                selectable.iter().position(|&index| index == focus)
+                            });
                             let next = match current {
-                                Some(pos) => selectable[(pos + selectable.len() - 1) % selectable.len()],
+                                Some(pos) => {
+                                    selectable[(pos + selectable.len() - 1) % selectable.len()]
+                                }
                                 None => selectable[selectable.len() - 1],
                             };
                             menu.focus = Some(next);
@@ -556,10 +545,7 @@ impl FilesWindow {
             self.handle_bar_edit_key(event, ctrl, out);
             return;
         }
-        let lower = event
-            .keysym
-            .key_char()
-            .map(|ch| ch.to_ascii_lowercase());
+        let lower = event.keysym.key_char().map(|ch| ch.to_ascii_lowercase());
         if ctrl {
             match lower {
                 Some('l') => {
@@ -716,7 +702,10 @@ impl FilesWindow {
                     self.refilter_active();
                 } else if self.chooser {
                     *out = Outcome::Close;
-                } else if self.active_tab().is_some_and(|tab| !tab.selected.is_empty()) {
+                } else if self
+                    .active_tab()
+                    .is_some_and(|tab| !tab.selected.is_empty())
+                {
                     if let Some(tab) = self.active_tab_mut() {
                         tab.selected.clear();
                         tab.focus = None;
@@ -806,7 +795,9 @@ impl FilesWindow {
             Keysym::End => self.move_cursor(isize::MAX / 2, shift, ctrl),
             Keysym::Page_Down => {
                 let page = if self.layout.row_h > 0.0 {
-                    (self.layout.viewport.h / self.layout.row_h).floor().max(1.0) as isize
+                    (self.layout.viewport.h / self.layout.row_h)
+                        .floor()
+                        .max(1.0) as isize
                 } else {
                     8
                 };
@@ -814,7 +805,9 @@ impl FilesWindow {
             }
             Keysym::Page_Up => {
                 let page = if self.layout.row_h > 0.0 {
-                    (self.layout.viewport.h / self.layout.row_h).floor().max(1.0) as isize
+                    (self.layout.viewport.h / self.layout.row_h)
+                        .floor()
+                        .max(1.0) as isize
                 } else {
                     8
                 };
@@ -829,7 +822,9 @@ impl FilesWindow {
                         let is_folder = self
                             .active_tab()
                             .and_then(|tab| tab.shown.get(index))
-                            .and_then(|&entry| self.active_tab().and_then(|tab| tab.entries.get(entry)))
+                            .and_then(|&entry| {
+                                self.active_tab().and_then(|tab| tab.entries.get(entry))
+                            })
                             .is_some_and(|entry| entry.folder);
                         if is_folder {
                             if ctrl {
@@ -851,7 +846,10 @@ impl FilesWindow {
                 if !ctrl && !alt {
                     if let Some(text) = event.utf8.as_deref() {
                         if !text.is_empty() && !text.chars().any(char::is_control) {
-                            if self.active_tab().is_some_and(|tab| tab.query.len() + text.len() <= 256) {
+                            if self
+                                .active_tab()
+                                .is_some_and(|tab| tab.query.len() + text.len() <= 256)
+                            {
                                 let prefs = self.prefs.clone();
                                 if let Some(tab) = self.active_tab_mut() {
                                     tab.query.push_str(text);
@@ -861,7 +859,10 @@ impl FilesWindow {
                                 }
                                 self.bar_edit = Some(BarEdit {
                                     mode: EditMode::Filter,
-                                    text: self.active_tab().map(|tab| tab.query.clone()).unwrap_or_default(),
+                                    text: self
+                                        .active_tab()
+                                        .map(|tab| tab.query.clone())
+                                        .unwrap_or_default(),
                                 });
                                 self.dirty = true;
                             }
@@ -947,9 +948,7 @@ impl FilesWindow {
         if ctrl {
             if let Some(c) = event.utf8.as_deref().and_then(|t| t.chars().next()) {
                 if c.eq_ignore_ascii_case(&'a') {
-                    if let Some(input) =
-                        self.dialog.as_mut().and_then(|d| d.name_input.as_mut())
-                    {
+                    if let Some(input) = self.dialog.as_mut().and_then(|d| d.name_input.as_mut()) {
                         input.anchor = 0;
                         input.cursor = input.text.len();
                     }
@@ -1052,7 +1051,10 @@ impl FilesWindow {
             }
             _ => {
                 if let Some(text) = event.utf8.as_deref() {
-                    if !text.is_empty() && !text.chars().any(char::is_control) && edit.text.len() < 255 {
+                    if !text.is_empty()
+                        && !text.chars().any(char::is_control)
+                        && edit.text.len() < 255
+                    {
                         if let Some(start) = edit.sel_start.take() {
                             let end = edit.cursor.min(edit.text.len());
                             let start = start.min(end);
@@ -1246,5 +1248,4 @@ impl FilesWindow {
             tab.scroll_y = tab.scroll_target;
         }
     }
-
 }

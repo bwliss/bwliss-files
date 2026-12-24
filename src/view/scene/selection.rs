@@ -24,4 +24,3 @@ pub fn path_title_or_path(path: &Path) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
-

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Files toplevel: navigation, tabs, previews, selection and file actions.
 
-use super::ops::{
-    self, category, contract_home, ellipsize, format_modified, format_size,
-    free_folder_name, glyph, kind_label, looks_like_path, metadata_rows, path_title, path_to_uri,
-    pill_geometry, resolve_typed_path, sort_shown, text_width_estimate, wrap_mono_text,
-    wrap_text, Category, Entry, FilesPrefs,
-    FolderError, FolderLoadResult, PreviewData, SortKey, TrashedItem,
-};
 #[cfg(test)]
 use super::ops::read_folder;
+use super::ops::{
+    self, category, contract_home, ellipsize, format_modified, format_size, free_folder_name,
+    glyph, kind_label, looks_like_path, metadata_rows, path_title, path_to_uri, pill_geometry,
+    resolve_typed_path, sort_shown, text_width_estimate, wrap_mono_text, wrap_text, Category,
+    Entry, FilesPrefs, FolderError, FolderLoadResult, PreviewData, SortKey, TrashedItem,
+};
 use super::*;
 use crate::render::{text_vcenter, with_alpha, FontFamily, TextAnchor};
 use glint::shapes::MaterialShape;
@@ -380,9 +379,9 @@ impl Dialog {
     pub fn cancel_choice(&self) -> DialogChoice {
         match self.kind {
             DialogKind::Conflict => DialogChoice::Conflict(ConflictResolution::Cancel),
-            DialogKind::Properties
-            | DialogKind::OpenWith
-            | DialogKind::NameFolder => DialogChoice::Close,
+            DialogKind::Properties | DialogKind::OpenWith | DialogKind::NameFolder => {
+                DialogChoice::Close
+            }
         }
     }
 }
@@ -803,7 +802,12 @@ pub fn apply_filter(tab: &mut Tab, prefs: &FilesPrefs) {
             .then_some(index)
         })
         .collect();
-    sort_shown(&mut tab.shown, &tab.entries, prefs.sort_key, prefs.sort_desc);
+    sort_shown(
+        &mut tab.shown,
+        &tab.entries,
+        prefs.sort_key,
+        prefs.sort_desc,
+    );
     tab.selected.clear();
     tab.focus = None;
     tab.anchor = None;
@@ -921,7 +925,6 @@ pub fn retarget_path_anim(
     changed
 }
 
-
 mod app;
 mod input;
 mod scene;
@@ -974,12 +977,24 @@ mod tests {
         assert!((motion_dt(0.016, 2.0, false) - 0.008).abs() < 1e-9);
         assert!((motion_dt(0.016, 0.5, false) - 0.032).abs() < 1e-9);
         // Snap: tiny/zero/negative/non-finite scales and reduced motion.
-        for (scale, reduced) in [(0.0, false), (0.01, false), (-1.0, false), (f32::NAN, false), (1.0, true)] {
-            assert!(motion_snap(scale, reduced), "scale={scale} reduced={reduced}");
+        for (scale, reduced) in [
+            (0.0, false),
+            (0.01, false),
+            (-1.0, false),
+            (f32::NAN, false),
+            (1.0, true),
+        ] {
+            assert!(
+                motion_snap(scale, reduced),
+                "scale={scale} reduced={reduced}"
+            );
             assert_eq!(motion_dt(0.016, scale, reduced), f32::INFINITY);
             assert_eq!(scroll_duration(0.16, scale, reduced), 0.0);
             // approach() with the snap dt lands exactly on target.
-            assert_eq!(approach(0.0, 1.0, motion_dt(0.016, scale, reduced), 20.0), 1.0);
+            assert_eq!(
+                approach(0.0, 1.0, motion_dt(0.016, scale, reduced), 20.0),
+                1.0
+            );
         }
         assert!(!motion_snap(0.5, false));
         assert!(!motion_snap(2.0, false));
@@ -1066,10 +1081,8 @@ mod tests {
 
     #[test]
     fn filter_sort_and_selection_helpers() {
-        let root = std::env::temp_dir().join(format!(
-            "bwliss-files-view-sort-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("bwliss-files-view-sort-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::create_dir(root.join("b")).unwrap();

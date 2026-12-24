@@ -326,11 +326,7 @@ impl App {
         self.apply_outcome(files, outcome);
     }
 
-    pub fn files_popup_pointer(
-        &mut self,
-        kind: &PointerEventKind,
-        pos: (f64, f64),
-    ) {
+    pub fn files_popup_pointer(&mut self, kind: &PointerEventKind, pos: (f64, f64)) {
         let Some(mut files) = self.files.take() else {
             return;
         };

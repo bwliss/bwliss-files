@@ -141,9 +141,7 @@ pub enum FolderError {
 impl std::fmt::Display for FolderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::PermissionDenied { message, .. } | Self::Other(message) => {
-                f.write_str(message)
-            }
+            Self::PermissionDenied { message, .. } | Self::Other(message) => f.write_str(message),
         }
     }
 }
@@ -271,7 +269,10 @@ pub fn entries_from_json(parent: &Path, raw: &str) -> Result<Vec<Entry>, String>
         }
         let folder = item.get("folder").and_then(Value::as_bool).unwrap_or(false);
         let bytes = item.get("bytes").and_then(Value::as_u64).unwrap_or(0);
-        let symlink = item.get("symlink").and_then(Value::as_bool).unwrap_or(false);
+        let symlink = item
+            .get("symlink")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let modified = item
             .get("modified")
             .and_then(Value::as_u64)
@@ -327,9 +328,7 @@ impl AdminFailure {
     pub fn message(&self) -> &str {
         match self {
             Self::Cancelled => "Authentication was cancelled.",
-            Self::NoAgent => {
-                "No authentication agent is available — start Bwliss and try again"
-            }
+            Self::NoAgent => "No authentication agent is available — start Bwliss and try again",
             Self::Failed(message) => message,
         }
     }
@@ -549,10 +548,36 @@ pub fn run_admin_reexec(path: Option<&Path>) -> Result<(), String> {
 pub fn is_media_path(path: &Path) -> bool {
     matches!(
         extension_lower(path).as_str(),
-        "mp4" | "avi" | "mkv" | "mov" | "wmv" | "flv" | "webm" | "m4v"
-            | "mpg" | "mpeg" | "m2ts" | "ts" | "3gp" | "ogv" | "rm" | "rmvb" | "vob"
-            | "mp3" | "wav" | "flac" | "aac" | "ogg" | "oga" | "wma" | "m4a"
-            | "opus" | "aiff" | "aif" | "ape" | "mka"
+        "mp4"
+            | "avi"
+            | "mkv"
+            | "mov"
+            | "wmv"
+            | "flv"
+            | "webm"
+            | "m4v"
+            | "mpg"
+            | "mpeg"
+            | "m2ts"
+            | "ts"
+            | "3gp"
+            | "ogv"
+            | "rm"
+            | "rmvb"
+            | "vob"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "aac"
+            | "ogg"
+            | "oga"
+            | "wma"
+            | "m4a"
+            | "opus"
+            | "aiff"
+            | "aif"
+            | "ape"
+            | "mka"
     )
 }
 
@@ -595,7 +620,10 @@ pub fn resolve_terminal_command(target: &Path) -> Result<(String, Vec<String>), 
     if which_in_path("ghostty").is_some() {
         return Ok((
             "ghostty".to_owned(),
-            vec!["+new-window".to_owned(), format!("--working-directory={dir_str}")],
+            vec![
+                "+new-window".to_owned(),
+                format!("--working-directory={dir_str}"),
+            ],
         ));
     }
     if which_in_path("xdg-terminal-exec").is_some() {
@@ -749,7 +777,8 @@ fn desktop_applications_dirs() -> Vec<PathBuf> {
     {
         dirs.push(entry.join("applications"));
     }
-    let data_dirs = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let data_dirs =
+        env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
     for base in data_dirs.split(':').filter(|d| !d.is_empty()) {
         dirs.push(PathBuf::from(base).join("applications"));
     }
@@ -874,7 +903,12 @@ pub fn default_app_for_mime(mime: &str) -> Option<String> {
             }
             if let Some((key, value)) = line.split_once('=') {
                 if key.trim() == mime {
-                    if let Some(id) = value.split(';').next().map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                    if let Some(id) = value
+                        .split(';')
+                        .next()
+                        .map(|v| v.trim())
+                        .filter(|v| !v.is_empty())
+                    {
                         return Some(id.to_owned());
                     }
                 }
@@ -895,9 +929,7 @@ pub fn apps_for_path(path: &Path) -> (Option<String>, Vec<(DesktopApp, bool)>) {
         .into_iter()
         .filter(|app| {
             app.mimes.iter().any(|m| {
-                m == mime
-                    || m == "*"
-                    || (m.ends_with("/*") && mime.starts_with(&m[..m.len() - 1]))
+                m == mime || m == "*" || (m.ends_with("/*") && mime.starts_with(&m[..m.len() - 1]))
             })
         })
         .map(|app| {
@@ -906,7 +938,8 @@ pub fn apps_for_path(path: &Path) -> (Option<String>, Vec<(DesktopApp, bool)>) {
         })
         .collect();
     apps.sort_by(|a, b| {
-        b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
     });
     apps.truncate(8);
     (Some(mime.to_owned()), apps)
@@ -986,10 +1019,7 @@ pub fn desktop_app_command(
     app: &DesktopApp,
     paths: &[PathBuf],
 ) -> (String, Vec<String>, Vec<(String, String)>) {
-    let uris: Vec<String> = paths
-        .iter()
-        .map(|p| path_to_uri(p))
-        .collect();
+    let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();
     let mut argv: Vec<String> = Vec::new();
     for token in split_exec_tokens(&app.exec) {
         match token.as_str() {
@@ -1134,7 +1164,10 @@ pub fn resolve_convert_media_command(
         .collect();
     let selected_env = args.join("\n");
     let envs = vec![
-        ("SKI_CURRENT_DIR".to_owned(), dir.to_string_lossy().into_owned()),
+        (
+            "SKI_CURRENT_DIR".to_owned(),
+            dir.to_string_lossy().into_owned(),
+        ),
         ("SKI_SELECTED_FILES".to_owned(), selected_env),
     ];
     Ok((helper.to_string_lossy().into_owned(), args, envs))
@@ -1193,15 +1226,17 @@ pub fn sort_shown(shown: &mut [usize], entries: &[Entry], key: SortKey, desc: bo
                 .to_lowercase()
                 .cmp(&eb.name.to_lowercase())
                 .then_with(|| ea.name.cmp(&eb.name)),
-            SortKey::Size => ea.bytes.cmp(&eb.bytes).then_with(|| {
-                ea.name.to_lowercase().cmp(&eb.name.to_lowercase())
-            }),
+            SortKey::Size => ea
+                .bytes
+                .cmp(&eb.bytes)
+                .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase())),
             SortKey::Kind => extension_lower(&ea.path)
                 .cmp(&extension_lower(&eb.path))
                 .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase())),
-            SortKey::Modified => ea.modified.cmp(&eb.modified).then_with(|| {
-                ea.name.to_lowercase().cmp(&eb.name.to_lowercase())
-            }),
+            SortKey::Modified => ea
+                .modified
+                .cmp(&eb.modified)
+                .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase())),
         };
         if desc {
             ord.reverse()
@@ -1216,8 +1251,8 @@ pub fn category(entry: &Entry) -> Category {
         return Category::Folder;
     }
     match extension_lower(&entry.path).as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tiff" | "tif"
-        | "heic" | "avif" | "ico" => Category::Image,
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tiff" | "tif" | "heic"
+        | "avif" | "ico" => Category::Image,
         "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => Category::Video,
         "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac" | "opus" => Category::Audio,
         "pdf" => Category::Pdf,
@@ -1233,8 +1268,8 @@ pub fn category(entry: &Entry) -> Category {
 
 pub fn category_for_path(path: &Path) -> Category {
     match extension_lower(path).as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tiff" | "tif"
-        | "heic" | "avif" | "ico" => Category::Image,
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tiff" | "tif" | "heic"
+        | "avif" | "ico" => Category::Image,
         "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => Category::Video,
         "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac" | "opus" => Category::Audio,
         "pdf" => Category::Pdf,
@@ -1302,7 +1337,8 @@ pub fn percent_decode(input: &str) -> String {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+            if let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
             {
                 out.push(high * 16 + low);
                 index += 3;
@@ -1382,7 +1418,10 @@ pub fn resolve_typed_path(text: &str, home: &Path, current: &Path) -> Option<Pat
         home.join(rest)
     } else if trimmed.starts_with('/') {
         PathBuf::from(trimmed)
-    } else if trimmed == "." || trimmed == ".." || trimmed.starts_with("./") || trimmed.starts_with("../")
+    } else if trimmed == "."
+        || trimmed == ".."
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
     {
         current.join(trimmed)
     } else if let Some(rest) = trimmed.strip_prefix("file://") {
@@ -1642,7 +1681,11 @@ pub fn metadata_rows(path: &Path) -> Vec<(String, String)> {
         } else {
             rows.push((
                 "Size".into(),
-                format!("{} ({bytes} bytes)", format_size(meta.len()), bytes = meta.len()),
+                format!(
+                    "{} ({bytes} bytes)",
+                    format_size(meta.len()),
+                    bytes = meta.len()
+                ),
             ));
         }
         let modified = meta
@@ -1707,7 +1750,13 @@ fn looks_like_text(bytes: &[u8]) -> bool {
     let sample = &bytes[..bytes.len().min(4096)];
     let printable = sample
         .iter()
-        .filter(|&&byte| byte == b'\n' || byte == b'\r' || byte == b'\t' || (0x20..0x7f).contains(&byte) || byte >= 0x80)
+        .filter(|&&byte| {
+            byte == b'\n'
+                || byte == b'\r'
+                || byte == b'\t'
+                || (0x20..0x7f).contains(&byte)
+                || byte >= 0x80
+        })
         .count();
     printable * 100 >= sample.len() * 90
 }
@@ -1835,7 +1884,9 @@ pub fn parse_bookmarks(text: &str) -> Vec<(String, PathBuf)> {
         }
         let mut parts = line.splitn(2, char::is_whitespace);
         let Some(uri) = parts.next() else { continue };
-        let Some(path) = uri_to_path(uri) else { continue };
+        let Some(path) = uri_to_path(uri) else {
+            continue;
+        };
         let label = parts
             .next()
             .map(str::trim)
@@ -1895,8 +1946,20 @@ fn unescape_mount_field(text: &str) -> String {
 fn is_physical_fs(fstype: &str) -> bool {
     matches!(
         fstype,
-        "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "vfat" | "exfat" | "ntfs" | "ntfs3"
-            | "fuseblk" | "f2fs" | "zfs" | "hfsplus" | "ufs"
+        "ext2"
+            | "ext3"
+            | "ext4"
+            | "btrfs"
+            | "xfs"
+            | "vfat"
+            | "exfat"
+            | "ntfs"
+            | "ntfs3"
+            | "fuseblk"
+            | "f2fs"
+            | "zfs"
+            | "hfsplus"
+            | "ufs"
     )
 }
 
@@ -2088,12 +2151,7 @@ pub const MONO_TAB_WIDTH: usize = 4;
 /// (Lumen-style) so no emitted line exceeds `max_width` at
 /// [`MONO_ADVANCE_EM`] per cell. Blank source lines stay blank. Output is
 /// capped at `max_lines` lines with no ellipsis.
-pub fn wrap_mono_text(
-    text: &str,
-    max_width: f32,
-    size: f32,
-    max_lines: usize,
-) -> Vec<String> {
+pub fn wrap_mono_text(text: &str, max_width: f32, size: f32, max_lines: usize) -> Vec<String> {
     if max_lines == 0 || max_width <= 0.0 || size <= 0.0 {
         return Vec::new();
     }
@@ -2202,11 +2260,7 @@ pub fn write_system_clipboard(paths: &[PathBuf], cut: bool) {
         .map(|path| path_to_uri(path))
         .collect::<Vec<_>>()
         .join("\r\n");
-    let text = if cut {
-        uri_list
-    } else {
-        uri_list.clone()
-    };
+    let text = if cut { uri_list } else { uri_list.clone() };
     let _ = std::thread::Builder::new()
         .name("files-clipboard".into())
         .spawn(move || {
@@ -2230,7 +2284,14 @@ pub fn write_system_clipboard(paths: &[PathBuf], cut: bool) {
 
 pub fn read_system_clipboard() -> Vec<PathBuf> {
     for args in [
-        &["--signal=KILL", "0.5", "wl-paste", "--no-newline", "--type", "text/uri-list"][..],
+        &[
+            "--signal=KILL",
+            "0.5",
+            "wl-paste",
+            "--no-newline",
+            "--type",
+            "text/uri-list",
+        ][..],
         &["--signal=KILL", "0.5", "wl-paste", "--no-newline"][..],
     ] {
         let Ok(output) = Command::new("timeout")
@@ -2332,8 +2393,12 @@ impl FilesPrefs {
             .extra
             .insert("filesSortDesc".into(), json!(self.sort_desc));
         prefs.extra.insert("filesHidden".into(), json!(self.hidden));
-        prefs.extra.insert("filesSidebar".into(), json!(self.sidebar));
-        prefs.extra.insert("filesPreview".into(), json!(self.preview));
+        prefs
+            .extra
+            .insert("filesSidebar".into(), json!(self.sidebar));
+        prefs
+            .extra
+            .insert("filesPreview".into(), json!(self.preview));
         prefs
             .extra
             .insert("filesSingleClick".into(), json!(self.single_click));
@@ -2453,7 +2518,10 @@ mod tests {
         assert!(clipped.ends_with('…'));
         assert!(text_width_estimate(&clipped, 14.0) <= 62.0);
         let bookmarks = parse_bookmarks("file:///tmp/My%20Docs My Docs\n/tmp/raw Raw\n");
-        assert_eq!(bookmarks[0], ("My Docs".into(), PathBuf::from("/tmp/My Docs")));
+        assert_eq!(
+            bookmarks[0],
+            ("My Docs".into(), PathBuf::from("/tmp/My Docs"))
+        );
         assert_eq!(bookmarks[1].0, "Raw");
     }
 
@@ -2496,7 +2564,8 @@ mod tests {
 
     #[test]
     fn passwd_owner_and_admin_json_roundtrip() {
-        let sample = "root:x:0:0:root:/root:/bin/bash\nmiles:x:1000:1000:miles:/home/miles:/bin/zsh\n";
+        let sample =
+            "root:x:0:0:root:/root:/bin/bash\nmiles:x:1000:1000:miles:/home/miles:/bin/zsh\n";
         assert_eq!(parse_passwd_owner(sample, 0).as_deref(), Some("root"));
         assert_eq!(parse_passwd_owner(sample, 1000).as_deref(), Some("miles"));
         assert_eq!(parse_passwd_owner(sample, 9999), None);
@@ -2694,7 +2763,10 @@ mod tests {
             owner: Some("root".into()),
             message: "An administrator's password opens this folder.".into(),
         };
-        assert_eq!(err.to_string(), "An administrator's password opens this folder.");
+        assert_eq!(
+            err.to_string(),
+            "An administrator's password opens this folder."
+        );
     }
 
     #[test]

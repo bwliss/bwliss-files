@@ -75,22 +75,25 @@ impl FilesWindow {
                 icon: *icon,
             })
             .collect();
-        let edit = self.bar_edit.as_ref().map(|edit| glint::files_ui::PathEdit {
-            text: edit.text.as_str(),
-            placeholder: if edit.mode == EditMode::Path {
-                "Go to a folder…"
-            } else {
-                "Filter this folder…"
-            },
-            icon: if edit.mode == EditMode::Path {
-                "folder_open"
-            } else {
-                "search"
-            },
-            caret_visible: widgets::caret_blink_visible(self.caret_elapsed),
-            cursor: edit.text.len(),
-            anchor: edit.text.len(),
-        });
+        let edit = self
+            .bar_edit
+            .as_ref()
+            .map(|edit| glint::files_ui::PathEdit {
+                text: edit.text.as_str(),
+                placeholder: if edit.mode == EditMode::Path {
+                    "Go to a folder…"
+                } else {
+                    "Filter this folder…"
+                },
+                icon: if edit.mode == EditMode::Path {
+                    "folder_open"
+                } else {
+                    "search"
+                },
+                caret_visible: widgets::caret_blink_visible(self.caret_elapsed),
+                cursor: edit.text.len(),
+                anchor: edit.text.len(),
+            });
         let hovered = crumb_paths
             .iter()
             .position(|path| self.hover.as_ref() == Some(&Hit::Crumb(path.clone())));
@@ -101,7 +104,11 @@ impl FilesWindow {
             .as_ref()
             .and_then(|path| crumb_paths.iter().position(|p| p == path));
         let input = glint::files_ui::PathBarInput {
-            crumbs: if edit.is_some() || filter_query.is_some() { &[] } else { &crumbs },
+            crumbs: if edit.is_some() || filter_query.is_some() {
+                &[]
+            } else {
+                &crumbs
+            },
             edit,
             filter: if self.bar_edit.is_none() {
                 filter_query.as_deref()
@@ -124,11 +131,7 @@ impl FilesWindow {
         if let Some(clear) = painted.clear {
             regions.push((clear, Hit::EditClear));
         }
-        for (rect, path) in painted
-            .clipped_crumbs
-            .iter()
-            .zip(crumb_paths.iter())
-        {
+        for (rect, path) in painted.clipped_crumbs.iter().zip(crumb_paths.iter()) {
             if rect.w > 0.0 {
                 regions.push((*rect, Hit::Crumb(path.clone())));
             }
@@ -245,17 +248,16 @@ impl FilesWindow {
                     paths_by_id.push(path.clone());
                     let hit = Hit::Place(path.clone());
                     let active = *path == current;
-                    let lit =
-                        if self.sidebar_pill_alpha > 0.05 && self.sidebar_pill_init {
-                            let overlap_top = rect_y.max(self.sidebar_pill_top);
-                            let overlap_bot = (rect_y + row_h).min(self.sidebar_pill_bottom);
-                            ((overlap_bot - overlap_top) / row_h.max(1.0)).clamp(0.0, 1.0)
-                                * self.sidebar_pill_alpha
-                        } else if active {
-                            1.0
-                        } else {
-                            0.0
-                        };
+                    let lit = if self.sidebar_pill_alpha > 0.05 && self.sidebar_pill_init {
+                        let overlap_top = rect_y.max(self.sidebar_pill_top);
+                        let overlap_bot = (rect_y + row_h).min(self.sidebar_pill_bottom);
+                        ((overlap_bot - overlap_top) / row_h.max(1.0)).clamp(0.0, 1.0)
+                            * self.sidebar_pill_alpha
+                    } else if active {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     painted_rows.push(glint::files_ui::SidebarRow {
                         id,
                         label: label.as_str(),
@@ -274,15 +276,17 @@ impl FilesWindow {
         let sections: Vec<glint::files_ui::SidebarSection<'_>> = sec_data
             .iter()
             .enumerate()
-            .map(|(index, (title, _, empty))| glint::files_ui::SidebarSection {
-                id: index,
-                title,
-                rows: &row_storage[index],
-                empty_text: empty,
-                body_h: section_body_h[index],
-                revealed: section_revealed[index],
-                open_t: self.sections_open[index].eased(),
-            })
+            .map(
+                |(index, (title, _, empty))| glint::files_ui::SidebarSection {
+                    id: index,
+                    title,
+                    rows: &row_storage[index],
+                    empty_text: empty,
+                    body_h: section_body_h[index],
+                    revealed: section_revealed[index],
+                    open_t: self.sections_open[index].eased(),
+                },
+            )
             .collect();
         let input = glint::files_ui::SidebarInput {
             sections: &sections,

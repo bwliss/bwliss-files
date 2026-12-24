@@ -12,19 +12,23 @@ impl FilesWindow {
             if let Some((w, h)) = self.preview_dimensions_for(&entry.path) {
                 rows.push(("Dimensions".into(), format!("{w} × {h}")));
             }
-            (entry.name.clone(), entry.path.to_string_lossy().into_owned(), rows)
+            (
+                entry.name.clone(),
+                entry.path.to_string_lossy().into_owned(),
+                rows,
+            )
         } else if selected.len() > 1 {
             let files = selected.iter().filter(|entry| !entry.folder).count();
             let folders = selected.len() - files;
             let bytes: u64 = selected.iter().map(|entry| entry.bytes).sum();
             let rows = vec![
                 ("Kind".into(), "Selection".into()),
-                (
-                    "Items".into(),
-                    format!("{files} files, {folders} folders"),
-                ),
+                ("Items".into(), format!("{files} files, {folders} folders")),
                 ("Size".into(), format_size(bytes)),
-                ("Folder".into(), self.current_path().to_string_lossy().into_owned()),
+                (
+                    "Folder".into(),
+                    self.current_path().to_string_lossy().into_owned(),
+                ),
             ];
             (
                 format!("{} items", selected.len()),
@@ -91,7 +95,10 @@ impl FilesWindow {
                 return data.image_dims;
             }
         }
-        self.preview.cache.get(path).and_then(|data| data.image_dims)
+        self.preview
+            .cache
+            .get(path)
+            .and_then(|data| data.image_dims)
     }
 
     pub fn preview_subject(&self) -> Option<PreviewSubject> {
@@ -104,7 +111,10 @@ impl FilesWindow {
         let tab = self.active_tab()?;
         if tab.selected.len() == 1 {
             let index = *tab.selected.iter().next()?;
-            let entry = tab.shown.get(index).and_then(|&item| tab.entries.get(item))?;
+            let entry = tab
+                .shown
+                .get(index)
+                .and_then(|&item| tab.entries.get(item))?;
             Some(PreviewSubject::One(entry.path.clone()))
         } else if tab.selected.len() > 1 {
             let paths = self.selected_paths();
@@ -125,8 +135,7 @@ impl FilesWindow {
             self.preview.pending = None;
             self.preview.pending_for = None;
             self.preview.wanted = None;
-            if let Some(PreviewSubject::One(path)) | Some(PreviewSubject::Folder(path)) = &subject
-            {
+            if let Some(PreviewSubject::One(path)) | Some(PreviewSubject::Folder(path)) = &subject {
                 if let Some(data) = self.preview.cache.get(path) {
                     self.preview.data = Some(data.clone());
                 } else {
@@ -408,9 +417,7 @@ impl FilesWindow {
                 tab.scroll_y = (tab.scroll_y + velocity * dt).clamp(0.0, max_scroll);
                 tab.scroll_target = tab.scroll_y;
                 tab.pad_velocity *= (-dt_m * 7.0).exp();
-                if tab.scroll_y <= 0.0
-                    || tab.scroll_y >= max_scroll
-                    || tab.pad_velocity.abs() < 8.0
+                if tab.scroll_y <= 0.0 || tab.scroll_y >= max_scroll || tab.pad_velocity.abs() < 8.0
                 {
                     tab.pad_velocity = 0.0;
                     tab.coasting = false;
@@ -418,7 +425,12 @@ impl FilesWindow {
                 scroll_dirty = true;
                 scroll_animating = true;
             } else if (tab.scroll_y - tab.scroll_target).abs() > 0.5 {
-                tab.scroll_y = approach(tab.scroll_y, tab.scroll_target.clamp(0.0, max_scroll), dt_m, 16.0);
+                tab.scroll_y = approach(
+                    tab.scroll_y,
+                    tab.scroll_target.clamp(0.0, max_scroll),
+                    dt_m,
+                    16.0,
+                );
                 scroll_dirty = true;
                 scroll_animating = true;
             } else if tab.scroll_y > max_scroll {
@@ -447,11 +459,13 @@ impl FilesWindow {
             self.dirty = true;
         }
         // Sidebar scroll.
-        self.sidebar_scroll_target = self
-            .sidebar_scroll_target
-            .clamp(0.0, (self.layout.sidebar_content_h - self.layout.sidebar.h).max(0.0));
+        self.sidebar_scroll_target = self.sidebar_scroll_target.clamp(
+            0.0,
+            (self.layout.sidebar_content_h - self.layout.sidebar.h).max(0.0),
+        );
         if (self.sidebar_scroll_target - self.sidebar_scroll).abs() > 0.1 {
-            self.sidebar_scroll = approach(self.sidebar_scroll, self.sidebar_scroll_target, dt_m, 18.0);
+            self.sidebar_scroll =
+                approach(self.sidebar_scroll, self.sidebar_scroll_target, dt_m, 18.0);
             if (self.sidebar_scroll_target - self.sidebar_scroll).abs() <= 0.1 {
                 self.sidebar_scroll = self.sidebar_scroll_target;
             }
@@ -550,7 +564,8 @@ impl FilesWindow {
                 let top_rate = if moving_down { 11.5 } else { 24.0 };
                 let bottom_rate = if moving_down { 24.0 } else { 11.5 };
                 let next_top = approach(self.sidebar_pill_top, target_top, dt_m, top_rate);
-                let next_bottom = approach(self.sidebar_pill_bottom, target_bottom, dt_m, bottom_rate);
+                let next_bottom =
+                    approach(self.sidebar_pill_bottom, target_bottom, dt_m, bottom_rate);
                 if (next_top - target_top).abs() > 0.15
                     || (next_bottom - target_bottom).abs() > 0.15
                 {
@@ -654,20 +669,23 @@ impl FilesWindow {
         }
         // Header button tooltips (delayed hover reveal).
         let want_tip = if self.dialog.is_none() && self.menu.is_none() && self.drag.is_none() {
-            self.hover.as_ref().filter(|h| {
-                matches!(
-                    h,
-                    Hit::SidebarToggle
-                        | Hit::Back
-                        | Hit::Forward
-                        | Hit::Up
-                        | Hit::Preview
-                        | Hit::ViewMode
-                        | Hit::SortButton
-                        | Hit::HeaderMore
-                        | Hit::NewTab
-                )
-            }).cloned()
+            self.hover
+                .as_ref()
+                .filter(|h| {
+                    matches!(
+                        h,
+                        Hit::SidebarToggle
+                            | Hit::Back
+                            | Hit::Forward
+                            | Hit::Up
+                            | Hit::Preview
+                            | Hit::ViewMode
+                            | Hit::SortButton
+                            | Hit::HeaderMore
+                            | Hit::NewTab
+                    )
+                })
+                .cloned()
         } else {
             None
         };
@@ -765,10 +783,8 @@ impl FilesWindow {
                             .map(|(rect, _)| *rect);
                         if let Some(track) = track {
                             let frac = ((py - track.y) / track.h.max(1.0)).clamp(0.0, 1.0);
-                            if let Some(data) = self
-                                .dialog
-                                .as_mut()
-                                .and_then(|d| d.open_with.as_mut())
+                            if let Some(data) =
+                                self.dialog.as_mut().and_then(|d| d.open_with.as_mut())
                             {
                                 let max = data.apps.len().saturating_sub(4) as f32;
                                 data.scroll_target = frac * max;
@@ -792,11 +808,8 @@ impl FilesWindow {
                     }
                     if let Some(grab_y) = self.scrollbar_drag {
                         if let Some(metrics) = self.layout.scrollbar_metrics {
-                            let target = widgets::scrollbar_offset_at(
-                                metrics,
-                                py - grab_y,
-                                self.max_scroll,
-                            );
+                            let target =
+                                widgets::scrollbar_offset_at(metrics, py - grab_y, self.max_scroll);
                             if let Some(tab) = self.active_tab_mut() {
                                 tab.scroll_anim = None;
                                 tab.coasting = false;
@@ -909,7 +922,9 @@ impl FilesWindow {
                         let is_folder = self
                             .active_tab()
                             .and_then(|tab| tab.shown.get(index))
-                            .and_then(|&entry| self.active_tab().and_then(|tab| tab.entries.get(entry)))
+                            .and_then(|&entry| {
+                                self.active_tab().and_then(|tab| tab.entries.get(entry))
+                            })
                             .is_some_and(|entry| entry.folder);
                         if is_folder {
                             self.open_index(index, true, out);
@@ -1126,7 +1141,10 @@ impl FilesWindow {
         let path = match hit? {
             Hit::Row(index) => {
                 let tab = self.active_tab()?;
-                let entry = tab.shown.get(*index).and_then(|&entry| tab.entries.get(entry))?;
+                let entry = tab
+                    .shown
+                    .get(*index)
+                    .and_then(|&entry| tab.entries.get(entry))?;
                 entry.folder.then(|| entry.path.clone())
             }
             Hit::Place(path) | Hit::Crumb(path) => Some(path.clone()),
@@ -1160,7 +1178,9 @@ impl FilesWindow {
                 self.prefs_changed();
             }
             Hit::SortButton => {
-                let pos = self.region_pos(&Hit::SortButton).unwrap_or(self.pointer_pos);
+                let pos = self
+                    .region_pos(&Hit::SortButton)
+                    .unwrap_or(self.pointer_pos);
                 self.sort_menu(pos);
             }
             Hit::Sort(key) => {
@@ -1177,7 +1197,12 @@ impl FilesWindow {
                 let target_hit = hit.clone();
                 let rect = self.region_rect(&target_hit);
                 let pos = rect
-                    .map(|rect| ((rect.right() - 220.0 * self.scene_scale()).max(8.0), rect.bottom() + 4.0))
+                    .map(|rect| {
+                        (
+                            (rect.right() - 220.0 * self.scene_scale()).max(8.0),
+                            rect.bottom() + 4.0,
+                        )
+                    })
                     .unwrap_or(self.pointer_pos);
                 self.header_more_menu(pos);
             }
@@ -1258,22 +1283,14 @@ impl FilesWindow {
                     .is_some_and(|data| data.picked == index);
                 if already {
                     self.resolve_dialog_choice(DialogChoice::OpenWith, out);
-                } else if let Some(data) = self
-                    .dialog
-                    .as_mut()
-                    .and_then(|d| d.open_with.as_mut())
-                {
+                } else if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut()) {
                     data.picked = index;
                 }
                 self.open_with_ensure_visible();
             }
             Hit::OpenWithScrollbar => {}
             Hit::OpenWithAlways => {
-                if let Some(data) = self
-                    .dialog
-                    .as_mut()
-                    .and_then(|d| d.open_with.as_mut())
-                {
+                if let Some(data) = self.dialog.as_mut().and_then(|d| d.open_with.as_mut()) {
                     data.always = !data.always;
                 }
             }
@@ -1294,11 +1311,9 @@ impl FilesWindow {
                             input.cursor,
                             input.anchor,
                         );
-                        edit.place_cursor_at_x(
-                            self.pointer_pos.0 - text_x,
-                            false,
-                            |s| text_width_estimate(s, font_size),
-                        );
+                        edit.place_cursor_at_x(self.pointer_pos.0 - text_x, false, |s| {
+                            text_width_estimate(s, font_size)
+                        });
                         input.cursor = edit.cursor();
                         input.anchor = edit.anchor();
                         input.cursor = input.cursor.min(input.text.len());
@@ -1366,5 +1381,4 @@ impl FilesWindow {
         self.region_rect(hit)
             .map(|rect| (rect.x, rect.bottom() + 4.0))
     }
-
 }

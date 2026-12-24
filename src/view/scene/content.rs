@@ -45,7 +45,11 @@ impl FilesWindow {
             row_values.push(format!("{files} files, {folders} folders"));
             row_labels.push("Size");
             row_values.push(format_size(bytes));
-            stack_icons = selected.iter().take(3).map(|e| glyph(category(e))).collect();
+            stack_icons = selected
+                .iter()
+                .take(3)
+                .map(|e| glyph(category(e)))
+                .collect();
             (
                 format!("{} items", selected.len()),
                 "Selected".to_owned(),
@@ -158,7 +162,11 @@ impl FilesWindow {
                 "This folder".to_owned(),
                 None,
                 None,
-                if path == Path::new("/") { "hard_drive" } else { "folder" },
+                if path == Path::new("/") {
+                    "hard_drive"
+                } else {
+                    "folder"
+                },
                 "folder",
             )
         } else {
@@ -175,7 +183,9 @@ impl FilesWindow {
             if let Some(text) = text.as_deref() {
                 let margin = dp(14.0);
                 let inner_w = (sheet.w - margin * 2.0).max(dp(40.0));
-                let hero_h = (inner_w * 1.02).min((sheet.h - dp(160.0)).max(dp(96.0))).max(dp(84.0));
+                let hero_h = (inner_w * 1.02)
+                    .min((sheet.h - dp(160.0)).max(dp(96.0)))
+                    .max(dp(84.0));
                 let font = dp(11.0);
                 let line_h = font * 1.35;
                 let max_lines = ((hero_h - dp(18.0)) / line_h).floor().max(0.0) as usize;
@@ -185,7 +195,10 @@ impl FilesWindow {
         let rows: Vec<glint::files_ui::PreviewRow<'_>> = row_labels
             .iter()
             .zip(row_values.iter())
-            .map(|(label, value)| glint::files_ui::PreviewRow { label, value: value.as_str() })
+            .map(|(label, value)| glint::files_ui::PreviewRow {
+                label,
+                value: value.as_str(),
+            })
             .collect();
         let preview_kind = match kind {
             "text" => glint::files_ui::PreviewKind::Text,
@@ -239,9 +252,8 @@ impl FilesWindow {
             );
         }
         if matches!(dialog.kind, DialogKind::NameFolder) {
-            return self.draw_name_folder_dialog(
-                scene, dialog, w, h, regions, look, theme, modal_t,
-            );
+            return self
+                .draw_name_folder_dialog(scene, dialog, w, h, regions, look, theme, modal_t);
         }
         let style = files_ui_style(theme, look, w);
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
@@ -281,9 +293,8 @@ impl FilesWindow {
             buttons: &buttons,
             show_rows: matches!(dialog.kind, DialogKind::Properties),
         };
-        let painted = glint::files_ui::paint_file_dialog(
-            scene, w, h, &model, &style, modal_t, hover, press,
-        );
+        let painted =
+            glint::files_ui::paint_file_dialog(scene, w, h, &model, &style, modal_t, hover, press);
         regions.push((painted.card, Hit::DialogCard));
         for (index, rect) in painted.buttons.into_iter().enumerate() {
             regions.push((rect, Hit::DialogChoice(index)));
@@ -437,14 +448,8 @@ impl FilesWindow {
         let field_h = dp(52.0);
         let problem_h = if problem_visible { dp(20.0) } else { 0.0 };
         let pad = dp(24.0);
-        let content_h = pad
-            + title_size * 1.32
-            + dp(16.0)
-            + field_h
-            + problem_h
-            + dp(16.0)
-            + dp(40.0)
-            + pad;
+        let content_h =
+            pad + title_size * 1.32 + dp(16.0) + field_h + problem_h + dp(16.0) + dp(40.0) + pad;
         let mstyle = glint::modal::ModalDialogStyle {
             radius: style.rad(28.0),
             glass_alpha: look.glass_alpha.clamp(0.0, 1.0),
@@ -453,19 +458,14 @@ impl FilesWindow {
             width: dp(420.0),
             pad,
         };
-        let card = glint::modal::modal_card_rect(
-            Rect::new(0.0, 0.0, w, h),
-            content_h,
-            &mstyle,
-        );
+        let card = glint::modal::modal_card_rect(Rect::new(0.0, 0.0, w, h), content_h, &mstyle);
         let scale = 0.94 + 0.06 * modal_t;
         glint::modal::paint_modal_card(scene, card, theme, &mstyle, modal_t, scale);
         regions.push((card, Hit::DialogCard));
         let x = card.x + pad;
         let inner_w = (card.w - pad * 2.0).max(1.0);
         let mut y = card.y + pad;
-        let shown_title =
-            glint::desktop_widgets::fit_text(&dialog.title, title_size, 650, inner_w);
+        let shown_title = glint::desktop_widgets::fit_text(&dialog.title, title_size, 650, inner_w);
         scene.text(
             x,
             text_vcenter(y + title_size * 0.66, title_size),
@@ -589,7 +589,13 @@ impl FilesWindow {
         let dp = |v: f32| v * scale;
         // Corner-scaled radius for card-sized radii (v >= 8), through the
         // local scale so the narrow-window cap still applies.
-        let rad = |v: f32| if v >= 8.0 { dp(v) * look.corner_scale } else { dp(v) };
+        let rad = |v: f32| {
+            if v >= 8.0 {
+                dp(v) * look.corner_scale
+            } else {
+                dp(v)
+            }
+        };
         let rgb = |v: [u8; 3]| {
             [
                 v[0] as f32 / 255.,
@@ -663,7 +669,11 @@ impl FilesWindow {
             };
             let hit = Hit::MenuRow(index);
             let focused = menu.focus == Some(index);
-            let ht = if item.disabled { 0.0 } else { av(hover_anim, &hit) };
+            let ht = if item.disabled {
+                0.0
+            } else {
+                av(hover_anim, &hit)
+            };
             if focused || ht > 0.01 {
                 scene.round_rect(
                     rect.x,
@@ -679,7 +689,11 @@ impl FilesWindow {
                     ),
                 );
             }
-            let pt = if item.disabled { 0.0 } else { av(press_anim, &hit) };
+            let pt = if item.disabled {
+                0.0
+            } else {
+                av(press_anim, &hit)
+            };
             if pt > 0.01 {
                 scene.round_rect(
                     rect.x,

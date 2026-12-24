@@ -5,12 +5,15 @@ mod ops;
 mod view;
 
 use bwliss_core::ipc::{self, Command, Server};
-use configure_system::{look::LookConfig, preferences::Preferences};
-use glint::render::{self, RenderOutcome, Renderer, Scene, SurfaceTarget};
-use glint::theme::ThemePalette;
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
+use configure_system::{look::LookConfig, preferences::Preferences};
+use glint::render::Rect;
+use glint::render::{self, RenderOutcome, Renderer, Scene, SurfaceTarget};
+use glint::theme::ThemePalette;
+use raw_window_handle::{
+    RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
+};
 use smithay_client_toolkit::{
     activation::{ActivationHandler, ActivationState, RequestData},
     compositor::{CompositorHandler, CompositorState},
@@ -23,16 +26,32 @@ use smithay_client_toolkit::{
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
         Capability, SeatHandler, SeatState,
     },
-    shell::{xdg::{popup::{Popup, PopupConfigure, PopupHandler}, window::{Window, WindowConfigure, WindowDecorations, WindowHandler}, XdgPositioner, XdgShell, XdgSurface as _}, WaylandSurface},
+    shell::{
+        xdg::{
+            popup::{Popup, PopupConfigure, PopupHandler},
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+            XdgPositioner, XdgShell, XdgSurface as _,
+        },
+        WaylandSurface,
+    },
+};
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command as ProcessCommand, ExitCode, Stdio},
+    ptr::NonNull,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+    time::{Duration, Instant},
+};
+use view::FilesWindow;
+use wayland_client::{
+    globals::registry_queue_init,
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
+    Connection, Proxy, QueueHandle,
 };
 use wayland_protocols::xdg::shell::client::xdg_positioner;
-use std::{
-    error::Error, fs, path::{Path, PathBuf}, process::{Child, Command as ProcessCommand, ExitCode, Stdio},
-    ptr::NonNull, sync::mpsc::{self, Receiver, TryRecvError}, thread, time::{Duration, Instant},
-};
-use wayland_client::{globals::registry_queue_init, protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface}, Connection, Proxy, QueueHandle};
-use view::FilesWindow;
-use glint::render::Rect;
 
 const APP_ID: &str = "net.buwryy.Bwliss.Files";
 const BTN_LEFT: u32 = 0x110;
@@ -40,7 +59,10 @@ const BTN_LEFT: u32 = 0x110;
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) => { eprintln!("Files: {err}"); ExitCode::FAILURE }
+        Err(err) => {
+            eprintln!("Files: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -143,13 +165,31 @@ fn run() -> Result<(), Box<dyn Error>> {
     let activation = ActivationState::bind(&globals, &qh).ok();
     let look = load_look();
     let mut app = App {
-        files: None, menu_popup: None, conn: conn.clone(), qh, compositor_state, xdg_shell, seat_state,
-        output, registry, activation, keyboard: None, pointer: None,
-        renderer: Renderer::new()?, theme: ThemePalette::load(), corner_target: look.corner_scale,
+        files: None,
+        menu_popup: None,
+        conn: conn.clone(),
+        qh,
+        compositor_state,
+        xdg_shell,
+        seat_state,
+        output,
+        registry,
+        activation,
+        keyboard: None,
+        pointer: None,
+        renderer: Renderer::new()?,
+        theme: ThemePalette::load(),
+        corner_target: look.corner_scale,
         corner_reset_dt: false,
-        reduced_motion: glint::motion::reduced_motion_requested(), look, initial_folder: folder,
-        launched_children: Vec::new(), modifiers: Modifiers::default(),
-        chooser_mode, admin: admin_mode, chooser_result: None, animating: true,
+        reduced_motion: glint::motion::reduced_motion_requested(),
+        look,
+        initial_folder: folder,
+        launched_children: Vec::new(),
+        modifiers: Modifiers::default(),
+        chooser_mode,
+        admin: admin_mode,
+        chooser_result: None,
+        animating: true,
     };
     app.renderer.set_font_family(&app.look.font_family);
     app.renderer.set_mono_family(&app.look.mono_font);
@@ -179,10 +219,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(ipc) = &ipc {
             for command in ipc.drain()? {
                 match command {
-                    Command::FilesClose => { app.files = None; break; }
+                    Command::FilesClose => {
+                        app.files = None;
+                        break;
+                    }
                     Command::FilesOpen => {
                         app.focus();
-                        if let Some(f) = &mut app.files { f.dirty = true; }
+                        if let Some(f) = &mut app.files {
+                            f.dirty = true;
+                        }
                     }
                     _ => {}
                 }
@@ -212,14 +257,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                 app.renderer.set_mono_family(&look.mono_font);
                 app.renderer.set_type_scale(look.type_scale);
                 app.look = look;
-                if let Some(f) = &mut app.files { f.dirty = true; }
+                if let Some(f) = &mut app.files {
+                    f.dirty = true;
+                }
             }
             let files_prefs = ops::FilesPrefs::from_preferences(&prefs_disk);
             if let Some(f) = &mut app.files {
                 f.sync_external_prefs(files_prefs);
             }
         }
-        app.launched_children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        app.launched_children
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         let now = Instant::now();
         if now >= next_frame {
             let dt = (now - last_tick).as_secs_f32().clamp(0.0001, 0.033);
@@ -326,7 +374,9 @@ impl App {
     }
 
     fn create_menu_popup(&mut self) {
-        let Some(files) = self.files.as_ref() else { return };
+        let Some(files) = self.files.as_ref() else {
+            return;
+        };
         let Some(((ax, ay), (mw, mh))) = files.popup_measure(&self.look) else {
             return;
         };
@@ -401,10 +451,7 @@ impl App {
             return animating;
         };
         if popup.target.is_none() {
-            let scale = self
-                .files
-                .as_ref()
-                .map_or(1.0, |f| f.target.scale.max(1.0));
+            let scale = self.files.as_ref().map_or(1.0, |f| f.target.scale.max(1.0));
             let (display, handle) = raw_handles(&self.conn, popup.popup.wl_surface());
             match self.renderer.create_surface(display, handle) {
                 Ok(surface) => {
@@ -445,28 +492,51 @@ impl App {
 
     fn focus(&self) {
         if let (Some(activation), Some(files)) = (&self.activation, &self.files) {
-            activation.request_token(&self.qh, RequestData {
-                app_id: Some(APP_ID.into()), seat_and_serial: None,
-                surface: Some(files.window.wl_surface().clone()), udata: (),
-            });
+            activation.request_token(
+                &self.qh,
+                RequestData {
+                    app_id: Some(APP_ID.into()),
+                    seat_and_serial: None,
+                    surface: Some(files.window.wl_surface().clone()),
+                    udata: (),
+                },
+            );
         }
     }
 }
 
-fn raw_handles(conn: &Connection, surface: &wl_surface::WlSurface) -> (RawDisplayHandle, RawWindowHandle) {
+fn raw_handles(
+    conn: &Connection,
+    surface: &wl_surface::WlSurface,
+) -> (RawDisplayHandle, RawWindowHandle) {
     let display = NonNull::new(conn.backend().display_ptr().cast()).expect("Wayland display");
     let window = NonNull::new(surface.id().as_ptr().cast()).expect("Wayland surface");
-    (RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display)),
-     RawWindowHandle::Wayland(WaylandWindowHandle::new(window)))
+    (
+        RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display)),
+        RawWindowHandle::Wayland(WaylandWindowHandle::new(window)),
+    )
 }
 
 impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) { self.files = None; }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, configure: WindowConfigure, _: u32) {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.files = None;
+    }
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
         if let Some(f) = &mut self.files {
             let (w, h) = configure.new_size;
-            f.target.resize(self.renderer.device(), w.map_or(f.target.logical_w, |n| n.get()),
-                h.map_or(f.target.logical_h, |n| n.get()), f.target.scale);
+            f.target.resize(
+                self.renderer.device(),
+                w.map_or(f.target.logical_w, |n| n.get()),
+                h.map_or(f.target.logical_h, |n| n.get()),
+                f.target.scale,
+            );
             f.configured = true;
             f.dirty = true;
         }
@@ -474,54 +544,146 @@ impl WindowHandler for App {
 }
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, scale: i32) {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        scale: i32,
+    ) {
         if let Some(f) = &mut self.files {
             let scale = scale.max(1);
             surface.set_buffer_scale(scale);
-            f.target.resize(self.renderer.device(), f.target.logical_w, f.target.logical_h, f64::from(scale));
+            f.target.resize(
+                self.renderer.device(),
+                f.target.logical_w,
+                f.target.logical_h,
+                f64::from(scale),
+            );
             f.dirty = true;
         }
     }
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState { &mut self.output }
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output
+    }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
 impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState { &mut self.seat_state }
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         match capability {
-            Capability::Keyboard if self.keyboard.is_none() => self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok(),
-            Capability::Pointer if self.pointer.is_none() => self.pointer = self.seat_state.get_pointer(qh, &seat).ok(),
+            Capability::Keyboard if self.keyboard.is_none() => {
+                self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok()
+            }
+            Capability::Pointer if self.pointer.is_none() => {
+                self.pointer = self.seat_state.get_pointer(qh, &seat).ok()
+            }
             _ => {}
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         match capability {
-            Capability::Keyboard => { if let Some(k) = self.keyboard.take() { k.release(); } }
-            Capability::Pointer => { if let Some(p) = self.pointer.take() { p.release(); } }
+            Capability::Keyboard => {
+                if let Some(k) = self.keyboard.take() {
+                    k.release();
+                }
+            }
+            Capability::Pointer => {
+                if let Some(p) = self.pointer.take() {
+                    p.release();
+                }
+            }
             _ => {}
         }
     }
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         self.files_key(&event, self.modifiers);
     }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         if matches!(
             event.keysym,
             Keysym::Up
@@ -537,8 +699,25 @@ impl KeyboardHandler for App {
             self.files_key(&event, self.modifiers);
         }
     }
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, _: u32) {
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
         self.modifiers = modifiers;
     }
 }
@@ -574,7 +753,13 @@ impl PopupHandler for App {
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
         for event in events {
             if self
                 .menu_popup
@@ -582,7 +767,11 @@ impl PointerHandler for App {
                 .is_some_and(|p| p.popup.wl_surface() == &event.surface)
             {
                 self.files_popup_pointer(&event.kind, event.position);
-            } else if self.files.as_ref().is_some_and(|f| f.window.wl_surface() == &event.surface) {
+            } else if self
+                .files
+                .as_ref()
+                .is_some_and(|f| f.window.wl_surface() == &event.surface)
+            {
                 self.files_pointer(&event.kind, event.position, self.modifiers);
             }
         }
@@ -602,7 +791,9 @@ impl ActivationHandler for App {
 
 delegate_registry!(App);
 impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState { &mut self.registry }
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
     registry_handlers![OutputState, SeatState];
 }
 smithay_client_toolkit::delegate_dispatch2!(App);

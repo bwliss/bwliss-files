@@ -69,7 +69,10 @@ impl FilesWindow {
     pub fn navigate(&mut self, path: PathBuf, out: &mut Outcome) {
         let target = fs::canonicalize(&path).unwrap_or(path);
         if !target.is_dir() {
-            self.show_snackbar(format!("Folder not found: {}", target.to_string_lossy()), None);
+            self.show_snackbar(
+                format!("Folder not found: {}", target.to_string_lossy()),
+                None,
+            );
             return;
         }
         if self.narrow {
@@ -242,7 +245,11 @@ impl FilesWindow {
         if tab.shown.is_empty() {
             return;
         }
-        let anchor = tab.anchor.or(tab.focus).unwrap_or(index).min(tab.shown.len() - 1);
+        let anchor = tab
+            .anchor
+            .or(tab.focus)
+            .unwrap_or(index)
+            .min(tab.shown.len() - 1);
         let (from, to) = if anchor <= index {
             (anchor, index.min(tab.shown.len() - 1))
         } else {
@@ -496,5 +503,4 @@ impl FilesWindow {
         }
         self.dirty = true;
     }
-
 }

@@ -12,7 +12,8 @@ impl FilesWindow {
             message,
             action: action.map(str::to_owned),
             has_undo: action.is_some(),
-            expires: Instant::now() + Duration::from_millis(if action.is_some() { 6500 } else { 3800 }),
+            expires: Instant::now()
+                + Duration::from_millis(if action.is_some() { 6500 } else { 3800 }),
             opacity: 0.0,
             closing: false,
         });
@@ -214,9 +215,7 @@ impl FilesWindow {
         let target = input.dest.join(&name);
         match fs::create_dir(&target) {
             Ok(()) => {
-                self.push_undo(UndoEntry::Create {
-                    made: vec![target],
-                });
+                self.push_undo(UndoEntry::Create { made: vec![target] });
                 self.reload_active_with_select(Some(name));
                 self.show_snackbar("Folder created".into(), Some("Undo"));
             }
@@ -493,10 +492,7 @@ impl FilesWindow {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| dest.to_string_lossy().into_owned());
-        let parent = dest
-            .parent()
-            .map(path_title_or_path)
-            .unwrap_or_default();
+        let parent = dest.parent().map(path_title_or_path).unwrap_or_default();
         let _ = src;
         self.dialog = Some(Dialog {
             kind: DialogKind::Conflict,
@@ -669,9 +665,12 @@ impl FilesWindow {
         let has_media = selected
             .iter()
             .any(|entry| !entry.folder && ops::is_media_path(&entry.path));
-        let mut items = vec![
-            MenuItem::action("Open", "open_in_new", "Enter", MenuAction::Open),
-        ];
+        let mut items = vec![MenuItem::action(
+            "Open",
+            "open_in_new",
+            "Enter",
+            MenuAction::Open,
+        )];
         if folder {
             items.push(MenuItem::action(
                 "Open in new tab",
@@ -697,8 +696,18 @@ impl FilesWindow {
             ));
         }
         items.push(MenuItem::sep());
-        items.push(MenuItem::action("Cut", "content_cut", "Ctrl+X", MenuAction::Cut));
-        items.push(MenuItem::action("Copy", "content_copy", "Ctrl+C", MenuAction::Copy));
+        items.push(MenuItem::action(
+            "Cut",
+            "content_cut",
+            "Ctrl+X",
+            MenuAction::Cut,
+        ));
+        items.push(MenuItem::action(
+            "Copy",
+            "content_copy",
+            "Ctrl+C",
+            MenuAction::Copy,
+        ));
         if folder {
             items.push(MenuItem::action(
                 "Paste into folder",
@@ -709,10 +718,25 @@ impl FilesWindow {
         }
         items.push(MenuItem::sep());
         if one.is_some() {
-            items.push(MenuItem::action("Rename…", "edit", "F2", MenuAction::Rename));
+            items.push(MenuItem::action(
+                "Rename…",
+                "edit",
+                "F2",
+                MenuAction::Rename,
+            ));
         }
-        items.push(MenuItem::action("Open in terminal", "terminal", "", MenuAction::OpenInTerminal));
-        items.push(MenuItem::action("Open in Zed", "code", "", MenuAction::OpenInZed));
+        items.push(MenuItem::action(
+            "Open in terminal",
+            "terminal",
+            "",
+            MenuAction::OpenInTerminal,
+        ));
+        items.push(MenuItem::action(
+            "Open in Zed",
+            "code",
+            "",
+            MenuAction::OpenInZed,
+        ));
         if has_media {
             items.push(MenuItem::action(
                 "Convert media",
@@ -723,7 +747,11 @@ impl FilesWindow {
         }
         items.push(MenuItem::sep());
         items.push(MenuItem::action(
-            if selected.len() > 1 { "Copy paths" } else { "Copy path" },
+            if selected.len() > 1 {
+                "Copy paths"
+            } else {
+                "Copy path"
+            },
             "content_copy",
             "",
             MenuAction::CopyPath,
@@ -742,7 +770,9 @@ impl FilesWindow {
     }
 
     pub fn background_menu(&mut self, pos: (f32, f32)) {
-        let has_selection = self.active_tab().is_some_and(|tab| !tab.selected.is_empty());
+        let has_selection = self
+            .active_tab()
+            .is_some_and(|tab| !tab.selected.is_empty());
         let has_entries = self.active_tab().is_some_and(|tab| !tab.shown.is_empty());
         let mut items = vec![
             MenuItem::action(
@@ -757,7 +787,12 @@ impl FilesWindow {
                 .disabled(!has_entries),
             MenuItem::sep(),
         ];
-        for key in [SortKey::Name, SortKey::Kind, SortKey::Size, SortKey::Modified] {
+        for key in [
+            SortKey::Name,
+            SortKey::Kind,
+            SortKey::Size,
+            SortKey::Modified,
+        ] {
             let label = match key {
                 SortKey::Name => "Name",
                 SortKey::Kind => "Kind",
@@ -784,14 +819,20 @@ impl FilesWindow {
             .checked(self.prefs.sort_desc),
         );
         items.push(MenuItem::sep());
-        items.push(
-            MenuItem::action(
-                if self.prefs.grid { "Show as list" } else { "Show as grid" },
-                if self.prefs.grid { "view_list" } else { "grid_view" },
-                if self.prefs.grid { "Ctrl+2" } else { "Ctrl+1" },
-                MenuAction::ToggleGrid,
-            ),
-        );
+        items.push(MenuItem::action(
+            if self.prefs.grid {
+                "Show as list"
+            } else {
+                "Show as grid"
+            },
+            if self.prefs.grid {
+                "view_list"
+            } else {
+                "grid_view"
+            },
+            if self.prefs.grid { "Ctrl+2" } else { "Ctrl+1" },
+            MenuAction::ToggleGrid,
+        ));
         items.push(
             MenuItem::action(
                 "Show hidden files",
@@ -811,13 +852,8 @@ impl FilesWindow {
             .checked(self.prefs.preview),
         );
         items.push(
-            MenuItem::action(
-                "Show sidebar",
-                "menu",
-                "Ctrl+B",
-                MenuAction::ToggleSidebar,
-            )
-            .checked(self.prefs.sidebar),
+            MenuItem::action("Show sidebar", "menu", "Ctrl+B", MenuAction::ToggleSidebar)
+                .checked(self.prefs.sidebar),
         );
         items.push(MenuItem::sep());
         items.push(MenuItem::action(
@@ -865,7 +901,9 @@ impl FilesWindow {
     }
 
     pub fn header_more_menu(&mut self, pos: (f32, f32)) {
-        let has_selection = self.active_tab().is_some_and(|tab| !tab.selected.is_empty());
+        let has_selection = self
+            .active_tab()
+            .is_some_and(|tab| !tab.selected.is_empty());
         let has_entries = self.active_tab().is_some_and(|tab| !tab.shown.is_empty());
         let has_media = self
             .selected_entries()
@@ -897,13 +935,8 @@ impl FilesWindow {
                 MenuAction::TogglePreview,
             )
             .checked(self.prefs.preview),
-            MenuItem::action(
-                "Show sidebar",
-                "menu",
-                "Ctrl+B",
-                MenuAction::ToggleSidebar,
-            )
-            .checked(self.prefs.sidebar),
+            MenuItem::action("Show sidebar", "menu", "Ctrl+B", MenuAction::ToggleSidebar)
+                .checked(self.prefs.sidebar),
             MenuItem::sep(),
             MenuItem::action(
                 "Open in terminal",
@@ -911,12 +944,7 @@ impl FilesWindow {
                 "",
                 MenuAction::OpenInTerminalHere,
             ),
-            MenuItem::action(
-                "Open in Zed",
-                "code",
-                "",
-                MenuAction::OpenInZedHere,
-            ),
+            MenuItem::action("Open in Zed", "code", "", MenuAction::OpenInZedHere),
         ];
         if has_media {
             items.push(MenuItem::action(
@@ -1198,7 +1226,12 @@ impl FilesWindow {
 
     pub fn sort_menu(&mut self, pos: (f32, f32)) {
         let mut items = Vec::new();
-        for key in [SortKey::Name, SortKey::Kind, SortKey::Size, SortKey::Modified] {
+        for key in [
+            SortKey::Name,
+            SortKey::Kind,
+            SortKey::Size,
+            SortKey::Modified,
+        ] {
             let label = match key {
                 SortKey::Name => "Name",
                 SortKey::Kind => "Kind",
@@ -1232,7 +1265,11 @@ impl FilesWindow {
         match action {
             MenuAction::Open => self.open_selection(false, out),
             MenuAction::OpenTab => {
-                if let Some(entry) = self.selected_entries().into_iter().find(|entry| entry.folder) {
+                if let Some(entry) = self
+                    .selected_entries()
+                    .into_iter()
+                    .find(|entry| entry.folder)
+                {
                     self.new_tab(entry.path, true);
                 }
             }
@@ -1240,7 +1277,12 @@ impl FilesWindow {
             MenuAction::Cut => self.copy_selection(true),
             MenuAction::Copy => self.copy_selection(false),
             MenuAction::PasteInto => {
-                if let Some(path) = self.selected_entries().into_iter().find(|entry| entry.folder).map(|entry| entry.path) {
+                if let Some(path) = self
+                    .selected_entries()
+                    .into_iter()
+                    .find(|entry| entry.folder)
+                    .map(|entry| entry.path)
+                {
                     self.paste_into(path);
                 }
             }
@@ -1428,5 +1470,4 @@ impl FilesWindow {
         });
         true
     }
-
 }
