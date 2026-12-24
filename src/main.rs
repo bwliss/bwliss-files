@@ -339,8 +339,10 @@ impl App {
             }
         };
         let (mw_i, mh_i) = (mw.round().max(1.0) as i32, mh.round().max(1.0) as i32);
+        let m_i = files.popup_margin(&self.look).round() as i32;
         positioner.set_size(mw_i, mh_i);
         positioner.set_anchor_rect(ax.round() as i32, ay.round() as i32, 1, 1);
+        positioner.set_offset(-m_i, -m_i);
         positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
         positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
         positioner.set_constraint_adjustment(

@@ -36,18 +36,6 @@ impl FilesWindow {
         }
     }
 
-    pub fn open_as_root(&mut self, out: &mut Outcome) {
-        if self.admin {
-            return;
-        }
-        let target = self
-            .selected_paths()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| self.current_path());
-        *out = Self::open_as_root_outcome(&target);
-    }
-
     pub fn push_undo(&mut self, entry: UndoEntry) {
         self.undo_stack.push(entry);
         if self.undo_stack.len() > 64 {
@@ -181,8 +169,49 @@ impl FilesWindow {
 
     pub fn new_folder(&mut self) {
         let dir = self.current_path();
-        let name = free_folder_name(&dir, "New folder");
-        let target = dir.join(&name);
+        let name = free_folder_name(&dir, "New Folder");
+        self.dialog = Some(Dialog {
+            kind: DialogKind::NameFolder,
+            title: "New folder".to_owned(),
+            text: String::new(),
+            rows: Vec::new(),
+            open_with: None,
+            name_input: Some(NameInputData {
+                dest: dir,
+                cursor: name.len(),
+                anchor: 0,
+                text: name,
+            }),
+            buttons: vec![
+                DialogButton {
+                    label: "Cancel".into(),
+                    choice: DialogChoice::Close,
+                    primary: false,
+                    danger: false,
+                },
+                DialogButton {
+                    label: "Create".into(),
+                    choice: DialogChoice::CreateFolder,
+                    primary: true,
+                    danger: false,
+                },
+            ],
+        });
+        self.hover = None;
+        self.pressed = None;
+        self.dirty = true;
+    }
+
+    pub fn create_folder_from_input(&mut self) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let Some(input) = dialog.name_input else {
+            self.dialog = Some(dialog);
+            return;
+        };
+        let name = input.text.trim().to_owned();
+        let target = input.dest.join(&name);
         match fs::create_dir(&target) {
             Ok(()) => {
                 self.push_undo(UndoEntry::Create {
@@ -193,6 +222,83 @@ impl FilesWindow {
             }
             Err(err) => self.show_error(format!("Could not create folder: {err}")),
         }
+        self.dirty = true;
+    }
+
+    pub fn open_with(&mut self) {
+        let paths = self.selected_paths();
+        let Some(first) = paths.first() else {
+            return;
+        };
+        let (mime, candidates) = ops::apps_for_path(first);
+        let Some(mime) = mime else {
+            self.show_snackbar("No app opens this kind of file".into(), None);
+            return;
+        };
+        if candidates.is_empty() {
+            self.show_snackbar("No app opens this kind of file".into(), None);
+            return;
+        }
+        let target_glyph = glyph(crate::ops::category_for_path(first));
+        let mut icon_cache = glint::icons::IconCache::new(vec![]);
+        let mut apps = Vec::with_capacity(candidates.len());
+        for (app, default) in candidates {
+            let icon = app
+                .icon_name
+                .as_deref()
+                .and_then(|name| icon_cache.load(name, 96));
+            apps.push(OpenWithDialogApp {
+                glyph: target_glyph,
+                app,
+                icon,
+                default,
+            });
+        }
+        let text = if paths.len() == 1 {
+            format!(
+                "\u{201c}{}\u{201d}",
+                first
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            )
+        } else {
+            format!("{} items", paths.len())
+        };
+        self.dialog = Some(Dialog {
+            kind: DialogKind::OpenWith,
+            title: "Open with".to_owned(),
+            text,
+            rows: Vec::new(),
+            open_with: Some(OpenWithData {
+                apps,
+                mime,
+                paths,
+                picked: 0,
+                always: false,
+                pick_pos: 0.0,
+                always_t: 0.0,
+                scroll_rows: 0.0,
+                scroll_target: 0.0,
+            }),
+            name_input: None,
+            buttons: vec![
+                DialogButton {
+                    label: "Cancel".into(),
+                    choice: DialogChoice::Close,
+                    primary: false,
+                    danger: false,
+                },
+                DialogButton {
+                    label: "Open".into(),
+                    choice: DialogChoice::OpenWith,
+                    primary: true,
+                    danger: false,
+                },
+            ],
+        });
+        self.hover = None;
+        self.pressed = None;
         self.dirty = true;
     }
 
@@ -399,6 +505,8 @@ impl FilesWindow {
                 "“{name}” already exists in {parent}. Replace it, keep both copies, or skip this item."
             ),
             rows: Vec::new(),
+            open_with: None,
+            name_input: None,
             buttons: vec![
                 DialogButton {
                     label: "Cancel".into(),
@@ -572,12 +680,12 @@ impl FilesWindow {
                 MenuAction::OpenTab,
             ));
         }
-        if !self.admin && !self.chooser {
+        if selected.iter().any(|entry| !entry.folder) {
             items.push(MenuItem::action(
-                "Open as root",
-                "shield_lock",
+                "Open with…",
+                "apps",
                 "",
-                MenuAction::OpenAsRoot,
+                MenuAction::OpenWith,
             ));
         }
         items.push(MenuItem::sep());
@@ -716,14 +824,6 @@ impl FilesWindow {
             "",
             MenuAction::OpenInZedHere,
         ));
-        if !self.admin && !self.chooser {
-            items.push(MenuItem::action(
-                "Open as root",
-                "shield_lock",
-                "",
-                MenuAction::OpenAsRoot,
-            ));
-        }
         items.push(MenuItem::action(
             "Add to bookmarks",
             "bookmark_add",
@@ -802,14 +902,6 @@ impl FilesWindow {
                 MenuAction::OpenInZedHere,
             ),
         ];
-        if !self.admin && !self.chooser {
-            items.push(MenuItem::action(
-                "Open as root",
-                "shield_lock",
-                "",
-                MenuAction::OpenAsRoot,
-            ));
-        }
         if has_media {
             items.push(MenuItem::action(
                 "Convert media",
@@ -922,6 +1014,10 @@ impl FilesWindow {
 
     /// (anchor, size) for creating the native popup surface, if a
     /// menu is open.
+    pub fn popup_margin(&self, look: &LookConfig) -> f32 {
+        POPUP_MARGIN * self.popup_scale(look)
+    }
+
     pub fn popup_measure(&self, look: &LookConfig) -> Option<((f32, f32), (f32, f32))> {
         let menu = self.menu.as_ref()?;
         let entries = self.popup_entries();
@@ -931,7 +1027,7 @@ impl FilesWindow {
         // and the rounded corners it falls off, are not clipped
         // square by the surface edge.
         let m = POPUP_MARGIN * self.popup_scale(look);
-        Some(((menu.x - m, menu.y - m), (w + 2.0 * m, h + 2.0 * m)))
+        Some(((menu.x, menu.y), (w + 2.0 * m, h + 2.0 * m)))
     }
 
     fn sync_popup_menu(&mut self) {
@@ -1124,7 +1220,7 @@ impl FilesWindow {
                     self.new_tab(entry.path, true);
                 }
             }
-            MenuAction::OpenAsRoot => self.open_as_root(out),
+            MenuAction::OpenWith => self.open_with(),
             MenuAction::Cut => self.copy_selection(true),
             MenuAction::Copy => self.copy_selection(false),
             MenuAction::PasteInto => {
