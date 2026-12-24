@@ -679,6 +679,14 @@ impl FilesWindow {
                 "",
                 MenuAction::OpenTab,
             ));
+            if !ops::is_root_process() {
+                items.push(MenuItem::action(
+                    "Open as root",
+                    "admin_panel_settings",
+                    "",
+                    MenuAction::OpenAsRoot,
+                ));
+            }
         }
         if selected.iter().any(|entry| !entry.folder) {
             items.push(MenuItem::action(
@@ -824,6 +832,14 @@ impl FilesWindow {
             "",
             MenuAction::OpenInZedHere,
         ));
+        if !ops::is_root_process() {
+            items.push(MenuItem::action(
+                "Open as root",
+                "admin_panel_settings",
+                "",
+                MenuAction::OpenAsRootHere,
+            ));
+        }
         items.push(MenuItem::action(
             "Add to bookmarks",
             "bookmark_add",
@@ -1241,6 +1257,30 @@ impl FilesWindow {
                     .join("\n");
                 let _ = self.write_clipboard_text(&text);
                 self.show_snackbar("Copied path".into(), None);
+            }
+            MenuAction::OpenAsRoot => {
+                let target = self
+                    .selected_paths()
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.current_path());
+                let (program, args, env) = ops::admin_launch_command(&target);
+                *out = Outcome::Spawn {
+                    program,
+                    args,
+                    env,
+                    label: "Open as root".into(),
+                };
+            }
+            MenuAction::OpenAsRootHere => {
+                let target = self.current_path();
+                let (program, args, env) = ops::admin_launch_command(&target);
+                *out = Outcome::Spawn {
+                    program,
+                    args,
+                    env,
+                    label: "Open as root".into(),
+                };
             }
             MenuAction::OpenInTerminal => {
                 let target = self

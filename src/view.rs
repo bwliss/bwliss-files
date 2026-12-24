@@ -180,6 +180,8 @@ pub enum Hit {
 pub enum MenuAction {
     Open,
     OpenTab,
+    OpenAsRoot,
+    OpenAsRootHere,
     OpenWith,
     Cut,
     Copy,
