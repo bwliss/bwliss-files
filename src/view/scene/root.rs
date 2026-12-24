@@ -808,11 +808,8 @@ impl FilesWindow {
                 } else {
                     format!("Nothing matches “{}”", tab.query)
                 };
-                let body = if tab.query.is_empty() {
-                    "Drop files here, or right-click to make something."
-                } else {
-                    ""
-                };
+                // Title-only empty state: no subtitle line under the label.
+                let body = "";
                 glint::feedback::paint_empty_state(
                     &mut scene,
                     content,
