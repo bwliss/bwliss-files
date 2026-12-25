@@ -67,7 +67,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 
-const APP_ID: &str = "net.buwryy.Bwliss.Files";
+const APP_ID: &str = "net.buwryy.BwlissFiles";
 const BTN_LEFT: u32 = 0x110;
 
 fn main() -> ExitCode {
@@ -83,16 +83,21 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let mut chooser_mode = false;
     let mut admin_mode = false;
+    let mut preload_mode = false;
     let mut folder_arg: Option<std::ffi::OsString> = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            println!("usage: bwliss-files [--chooser] [--admin|--root] [directory]");
+            println!("usage: bwliss-files [--chooser] [--admin|--root] [--preload] [directory]");
             return Ok(());
         }
         if arg == "--version" || arg == "-V" {
             println!("bwliss-files {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
+        }
+        if arg == "--preload" || arg == "--hidden" {
+            preload_mode = true;
+            continue;
         }
         if arg == "--admin-list" {
             let Some(path) = args.next() else {
@@ -159,6 +164,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         match Server::bind_files() {
             Ok(server) => Some(server),
             Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                if preload_mode {
+                    return Ok(());
+                }
                 match ipc::send_files(&Command::FilesOpen) {
                     Ok(()) => return Ok(()),
                     Err(_) if folder.is_some() => None,
@@ -215,21 +223,26 @@ fn run() -> Result<(), Box<dyn Error>> {
     app.renderer.set_font_family(&app.look.font_family);
     app.renderer.set_mono_family(&app.look.mono_font);
     app.renderer.set_type_scale(app.look.type_scale);
-    app.open_files()?;
+    let mut preload_waiting = preload_mode && !chooser_mode && !admin_mode && ipc.is_some();
+    if !preload_waiting {
+        app.open_files()?;
+    }
     let mut event_loop = EventLoop::try_new()?;
     WaylandSource::new(conn, queue).insert(event_loop.handle())?;
     let mut checked = Instant::now();
     let mut last_tick = Instant::now();
     let mut next_frame = Instant::now();
     let frame_interval = Duration::from_millis(16);
-    while app.files.is_some() {
+    while preload_waiting || app.files.is_some() {
         let now = Instant::now();
         // A dirty window means input just started a transition while the
         // loop was idle; schedule the next frame instead of waiting the
         // full 50 ms idle sleep, so click-triggered animations start on
         // the next frame rather than with stale elapsed time.
         let active = app.animating || app.files.as_ref().is_some_and(|f| f.dirty);
-        let wait = if active {
+        let wait = if preload_waiting && app.files.is_none() {
+            Duration::from_millis(80)
+        } else if active {
             next_frame
                 .saturating_duration_since(now)
                 .max(Duration::from_millis(1))
@@ -241,11 +254,17 @@ fn run() -> Result<(), Box<dyn Error>> {
             for command in ipc.drain()? {
                 match command {
                     Command::FilesClose => {
+                        preload_waiting = false;
                         app.files = None;
                         break;
                     }
                     Command::FilesOpen => {
-                        app.focus();
+                        if app.files.is_none() {
+                            app.open_files()?;
+                        } else {
+                            app.focus();
+                        }
+                        preload_waiting = false;
                         if let Some(f) = &mut app.files {
                             f.dirty = true;
                         }
@@ -253,6 +272,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     _ => {}
                 }
             }
+        }
+        if preload_waiting && app.files.is_none() {
+            continue;
         }
         if checked.elapsed() >= Duration::from_millis(350) {
             checked = Instant::now();
