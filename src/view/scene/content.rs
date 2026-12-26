@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow preview pane, modal dialog and context menu rendering.
+//! FilesWindow preview pane, modal dialog and context menu.
 
 use super::*;
 use crate::render::icon_vcenter;
@@ -376,7 +376,7 @@ impl FilesWindow {
             modal: glint::modal::ModalDialogStyle {
                 radius: style.rad(28.0),
                 glass_alpha: look.glass_alpha.clamp(0.0, 1.0),
-                // The window overlay already paints the dim scrim.
+
                 scrim_alpha: 0.0,
                 elevation: glint::widgets::Elevation::Low,
                 width: dp(420.0),
@@ -588,8 +588,7 @@ impl FilesWindow {
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
         let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(w / 540.);
         let dp = |v: f32| v * scale;
-        // Corner-scaled radius for card-sized radii (v >= 8), through the
-        // local scale so the narrow-window cap still applies.
+
         let rad = |v: f32| {
             if v >= 8.0 {
                 dp(v) * look.corner_scale

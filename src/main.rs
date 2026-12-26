@@ -247,18 +247,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     chooser_cfg.ensure_all_files_fallback();
     let chooser_config = chooser_mode.then_some(chooser_cfg);
-    // Administrator mode: `--admin` from a normal process re-executes this
-    // binary through pkexec (polkit prompt only, no terminal password);
-    // the elevated child — or any process already running as root — opens
-    // its own window instead of joining the user's singleton instance.
+
     let admin_mode = admin_mode || ops::is_root_process();
     let folder = match folder_arg {
         Some(arg) => {
             let path = PathBuf::from(&arg);
             Some(fs::canonicalize(&path).unwrap_or_else(|_| {
-                // An inaccessible target (e.g. under /root) cannot be
-                // canonicalized as the invoking user; absolutize it and
-                // let the elevated child resolve it.
+
                 if path.is_absolute() {
                     path
                 } else {
@@ -348,10 +343,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut prefs_timer = atomical::PeriodicTimer::every(Duration::from_millis(350));
     let mut pacer = atomical::FramePacer::new(Duration::from_millis(16));
     while preload_waiting || app.files.is_some() {
-        // A dirty window means input just started a transition while the
-        // loop was idle; schedule the next frame instead of waiting the
-        // full 50 ms idle sleep, so click-triggered animations start on
-        // the next frame rather than with stale elapsed time.
+
         let active = app.animating || app.files.as_ref().is_some_and(|f| f.dirty);
         let wait = if preload_waiting && app.files.is_none() {
             Duration::from_millis(80)
@@ -389,9 +381,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let theme = app.theme.refresh();
             let prefs_disk = Preferences::load().unwrap_or_default();
             let mut look = LookConfig::load_with_extra(&prefs_disk.extra);
-            // Corner changes animate in files_tick (item 8), so compare
-            // with the corner masked out: a corner-only change neither
-            // resets the look nor forces a repaint here.
+
             let next_corner_target = look.corner_scale;
             if next_corner_target != app.corner_target {
                 if app.look.corner_scale == app.corner_target {
@@ -400,8 +390,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 app.corner_target = next_corner_target;
             }
             if theme != app.theme || !same_except_corner(&look, &app.look) {
-                // Keep the in-flight animated corner; only the
-                // preference target moves.
+
                 look.corner_scale = app.look.corner_scale;
                 app.theme = theme;
                 app.renderer.set_font_family(&look.font_family);
@@ -569,9 +558,6 @@ pub(crate) fn run_warm_chooser(
     Ok(())
 }
 
-/// Look equality with `corner_scale` masked out, for the 350ms poll:
-/// corner changes are animated toward `corner_target` in `files_tick`
-/// instead of applying (and repainting) instantly.
 fn same_except_corner(a: &LookConfig, b: &LookConfig) -> bool {
     let mut a = a.clone();
     let mut b = b.clone();
@@ -580,7 +566,6 @@ fn same_except_corner(a: &LookConfig, b: &LookConfig) -> bool {
     a == b
 }
 
-/// A native `xdg_popup` surface hosting the Files context menu.
 struct FileDragSource {
     source: DragSource,
     paths: Vec<PathBuf>,
@@ -760,30 +745,25 @@ struct App {
     pointer: Option<wl_pointer::WlPointer>,
     renderer: Renderer,
     theme: ThemePalette,
-    /// Preference corner scale; `look.corner_scale` animates toward it.
+
     corner_target: f32,
-    /// Set when a settled corner animation is retargeted, so the first
-    /// step does not consume time from before the poll observed it.
+
     corner_reset_dt: bool,
-    /// `BWLISS_REDUCED_MOTION`, cached once at startup.
+
     reduced_motion: bool,
     look: LookConfig,
     initial_folder: Option<PathBuf>,
     launched_children: Vec<Child>,
     modifiers: Modifiers,
     chooser_config: Option<chooser::ChooserConfig>,
-    /// Administrator instance (effective uid 0): own window, no IPC
-    /// singleton join, root signalling in title and chrome.
+
     admin: bool,
     chooser_result: Option<Vec<PathBuf>>,
     animating: bool,
 }
 
 impl App {
-    /// Thirteen lines of lifecycle glue: keep a native popup surface
-    /// in step with `files.menu` — created (cursor-anchored, flipped
-    /// by the compositor) when a menu opens, destroyed when it
-    /// closes or the compositor dismisses it.
+
     fn sync_menu_popup(&mut self) {
         if self.menu_popup.as_ref().is_some_and(|p| p.done) {
             self.menu_popup = None;
@@ -863,7 +843,6 @@ impl App {
         }
     }
 
-    /// Renders the popup surface; returns true while it wants frames.
     fn render_menu_popup(&mut self, dt: f32) -> bool {
         self.sync_menu_popup();
         let Some(mut popup) = self.menu_popup.take() else {
@@ -1331,8 +1310,7 @@ impl PopupHandler for App {
         popup: &Popup,
         config: PopupConfigure,
     ) {
-        // SCTK's popup dispatch already acks this serial; acking again is a
-        // fatal wrong-configure-serial protocol error.
+
         if let Some(surface) = &mut self.menu_popup {
             if &surface.popup != popup {
                 return;

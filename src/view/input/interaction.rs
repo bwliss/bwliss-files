@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow preview, dialogs, animation tick, pointer and hit-test interaction.
+//! FilesWindow preview, dialogs, animation tick, pointer and.
 
 use super::*;
 
@@ -277,7 +277,7 @@ impl FilesWindow {
                     .map(|dialog| dialog.name_problem(&taken))
                     .unwrap_or_default();
                 if !problem.is_empty() && problem.trim() != problem {
-                    // blank name: problem is a single space sentinel
+
                     self.dirty = true;
                     return;
                 }
@@ -296,15 +296,11 @@ impl FilesWindow {
     pub fn tick(&mut self, dt: f32, look: &LookConfig) -> bool {
         self.dirty |= self.thumbnails.poll();
         let mut animating = false;
-        // Motion scale (item 3): every approach-driven rate below runs
-        // on dt_m = dt / motion_scale (identity at scale 1.0), snapping
-        // to target under reduced motion or a near-zero scale. Unscaled
-        // by design: spinner period, caret blink, tooltip delay and
-        // snack lifetime keep raw dt / wall-clock time.
+
         self.motion_scale = look.motion_scale;
         let snap_motion = motion_snap(look.motion_scale, self.reduced_motion);
         let dt_m = motion_dt(dt, look.motion_scale, self.reduced_motion);
-        // Poll directory readers for all tabs.
+
         let prefs = self.prefs.clone();
         let mut any_loading = false;
         for index in 0..self.tabs.len() {
@@ -330,7 +326,7 @@ impl FilesWindow {
             self.dirty = true;
             animating = true;
         }
-        // Caret blink timer for active text fields.
+
         if self.bar_edit.is_some() || self.rename.is_some() || self.chooser_name_focused {
             let prev = widgets::caret_blink_visible(self.caret_elapsed);
             self.caret_elapsed += dt;
@@ -341,7 +337,7 @@ impl FilesWindow {
         } else {
             self.caret_elapsed = 0.0;
         }
-        // Active tab directional slide and fade transition.
+
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let next_push = approach(tab.view_push, 0.0, dt_m, 14.0);
             if (next_push - tab.view_push).abs() > 0.05 {
@@ -371,7 +367,7 @@ impl FilesWindow {
                 self.dirty = true;
             }
         }
-        // Layout target animation for sidebar/preview.
+
         let w = self.target.logical_w as f32;
         let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(w / 540.0);
         self.layout_scale = scale;
@@ -420,7 +416,7 @@ impl FilesWindow {
         } else {
             self.preview_w = preview_target;
         }
-        // Smooth scrolling for the active tab.
+
         let max_scroll = self.max_scroll.max(0.0);
         let mut scroll_dirty = false;
         let mut scroll_animating = false;
@@ -432,8 +428,7 @@ impl FilesWindow {
                     tab.scroll_target = to;
                     tab.scroll_anim = None;
                 } else {
-                    // Duration was scaled by motion_scale at creation;
-                    // elapsed advances in real time.
+
                     anim.elapsed += dt;
                     let t = (anim.elapsed / anim.duration.max(0.001)).clamp(0.0, 1.0);
                     let value = anim.from + (anim.to - anim.from) * ease_out_cubic(t);
@@ -499,7 +494,7 @@ impl FilesWindow {
             self.path_scroll = path_max;
             self.dirty = true;
         }
-        // Sidebar scroll.
+
         self.sidebar_scroll_target = self.sidebar_scroll_target.clamp(
             0.0,
             (self.layout.sidebar_content_h - self.layout.sidebar.h).max(0.0),
@@ -513,7 +508,7 @@ impl FilesWindow {
             self.dirty = true;
             animating = true;
         }
-        // Hover / press / selection transitions.
+
         let hover = self.hover.clone();
         let pressed = self.pressed.clone();
         let mut changed = retarget_hit_anim(&mut self.hover_anim, hover.as_ref(), dt_m, 20.0);
@@ -526,7 +521,7 @@ impl FilesWindow {
         }
         let select_targets = self.selection_anim_targets();
         changed |= retarget_path_anim(&mut self.select_anim, &select_targets, dt_m, 17.0);
-        // Lumen icon-size smooth zoom (durMedium = 280ms curveStandard feel).
+
         let target_icon = self.prefs.icon_size.clamp(32.0, 192.0);
         let next_icon = approach(self.display_icon_size, target_icon, dt_m, 14.0);
         if (next_icon - self.display_icon_size).abs() > 0.05 {
@@ -536,7 +531,7 @@ impl FilesWindow {
             self.display_icon_size = target_icon;
             changed = true;
         }
-        // Lumen grid/list switch lift spring (14dp -> 0dp).
+
         if snap_motion {
             self.view_shift_y.retarget(0.0);
             self.view_shift_y.snap();
@@ -544,7 +539,7 @@ impl FilesWindow {
             self.view_shift_y.step(dt_m);
             changed = true;
         }
-        // Cascading staggered entry clock (900ms cap mirrors Lumen FolderPane.qml).
+
         if self.cascading {
             self.cascade_elapsed += dt_m;
             if self.cascade_elapsed >= 0.9 {
@@ -588,7 +583,7 @@ impl FilesWindow {
                 }
             }
         }
-        // Lumen Leave transition: deleted items shrink (1.0 -> 0.80 InCubic) and fade out.
+
         if !self.exiting_items.is_empty() {
             for ghost in &mut self.exiting_items {
                 ghost.elapsed += dt;
@@ -612,7 +607,7 @@ impl FilesWindow {
             self.dirty = true;
             animating = true;
         }
-        // Tab chip open/close/reorder animations.
+
         let mut live_ids = BTreeSet::new();
         for tab in &self.tabs {
             live_ids.insert(tab.id);
@@ -638,7 +633,7 @@ impl FilesWindow {
             }
         }
         self.closing_tabs.retain(|c| c.keep > 0.03);
-        // Tab pill elastic lead-trail glide.
+
         if let Some(target) = self.tab_pill_target {
             if !self.tab_pill_init {
                 self.tab_pill = target;
@@ -662,8 +657,7 @@ impl FilesWindow {
                     self.dirty = true;
                     animating = true;
                 }
-                // A snapped jump lands exactly on target (never
-                // "moving"), so flag the repaint explicitly.
+
                 if snap_motion
                     && (next_left != cur_left
                         || next_right != cur_right
@@ -681,7 +675,7 @@ impl FilesWindow {
                 };
             }
         }
-        // Sidebar active pill elastic lead-trail glide.
+
         if let Some((target_top, target_bottom)) = self.sidebar_pill_target {
             if !self.sidebar_pill_init || self.sidebar_pill_alpha < 0.05 {
                 self.sidebar_pill_top = target_top;
@@ -739,7 +733,7 @@ impl FilesWindow {
         if !modal_open && next_modal == 0.0 {
             self.dialog_closing = None;
         }
-        // Open With selection slide, checkbox fill, and list scroll.
+
         let open_with_anim = self
             .dialog
             .as_mut()
@@ -756,9 +750,7 @@ impl FilesWindow {
                 if (data.pick_pos - data.picked as f32).abs() <= 0.001 {
                     data.pick_pos = data.picked as f32;
                 }
-                // Snap the scroll offset too: an asymptotic tail left
-                // edge rows clipped-by-a-hair long after settling,
-                // which read as a square-corner flicker at the ends.
+
                 if (data.scroll_rows - data.scroll_target).abs() <= 0.0015 {
                     data.scroll_rows = data.scroll_target;
                 }
@@ -780,9 +772,7 @@ impl FilesWindow {
         } else {
             self.menu_alpha = 0.0;
         }
-        // Sidebar section fold/unfold: refresh motion scale/reduced from the
-        // look each tick (same site as the menu tween) and advance with raw
-        // dt — FoldTween applies the scale internally.
+
         let fold_scale = if look.motion_scale.is_finite() {
             look.motion_scale.max(0.01)
         } else {
@@ -796,7 +786,7 @@ impl FilesWindow {
                 animating = true;
             }
         }
-        // Header button tooltips (delayed hover reveal).
+
         let want_tip = if self.dialog.is_none() && self.menu.is_none() && self.drag.is_none() {
             self.hover
                 .as_ref()
@@ -839,7 +829,7 @@ impl FilesWindow {
                 }
             }
         }
-        // Snackbar lifetime and fade.
+
         let now = Instant::now();
         let mut remove_snack = false;
         if let Some(snack) = &mut self.snack {
@@ -863,7 +853,7 @@ impl FilesWindow {
             self.snack = None;
             self.dirty = true;
         }
-        // Refresh sidebar mount/network locations occasionally.
+
         if self.last_sidebar_refresh.elapsed() >= Duration::from_secs(4) {
             self.last_sidebar_refresh = Instant::now();
             let (mounts, network) = ops::load_mounts();
@@ -873,7 +863,7 @@ impl FilesWindow {
                 self.dirty = true;
             }
         }
-        // Preview decode scheduling.
+
         if self.tick_preview() {
             animating = true;
         }
@@ -1381,8 +1371,7 @@ impl FilesWindow {
                 self.header_more_menu(pos);
             }
             Hit::UnlockFolder => {
-                // Permission card's primary action: a new administrator
-                // window at this folder (single systemized path).
+
                 let path = self.current_path();
                 if !self.admin {
                     *out = Self::open_as_root_outcome(&path);

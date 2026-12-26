@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Filesystem helpers, preferences, previews and sidebar discovery for Files.
+//! Filesystem helpers, preferences, previews and sidebar discovery.
 
 use std::{
     env, fs,
@@ -216,9 +216,7 @@ pub fn free_disk_space(path: &Path) -> Option<u64> {
 }
 
 pub fn load_folder_worker(path: &Path) -> FolderLoadResult {
-    // The Trash `files/` directory lists through the trash records so
-    // names are originals and times are deletion times, not payload
-    // bookkeeping.
+
     let entries = if is_trash_files_path(path) {
         match read_trash_entries() {
             Ok(entries) => Ok(entries),
@@ -235,8 +233,7 @@ pub fn load_folder_worker(path: &Path) -> FolderLoadResult {
     FolderLoadResult {
         entries,
         free_bytes,
-        // A root process lists (and later edits) as administrator; the
-        // per-tab elevated listing helper is no longer used by the UI.
+
         as_admin: is_root_process(),
     }
 }
@@ -318,19 +315,11 @@ pub fn run_admin_list_cli(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Friendly classification of a failed `pkexec` run.
-///
-/// `pkexec` exits 126 when the user dismisses the authentication dialog
-/// and 127 when authorization could not be obtained. With the internal
-/// textual agent disabled it can also fail by trying to open `/dev/tty`
-/// (ENXIO, "No such device or address") in a GUI process that has no
-/// controlling terminal; that raw stderr must never reach the error card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminFailure {
     Cancelled,
     NoAgent,
-    /// Carries the message to show: pkexec's stderr when it has one,
-    /// otherwise a generic failure line.
+
     Failed(String),
 }
 
@@ -344,16 +333,13 @@ impl AdminFailure {
     }
 }
 
-/// Pure classification of a pkexec exit code plus its stderr text.
 pub fn classify_admin_failure(code: Option<i32>, stderr: &str) -> AdminFailure {
-    // 126 takes precedence: the user dismissed the dialog, whatever
-    // pkexec printed along the way.
+
     if code == Some(126) {
         return AdminFailure::Cancelled;
     }
     let trimmed = stderr.trim();
-    // 127 means authorization could not be obtained (no agent answered,
-    // or authentication failed) — never surface the raw stderr for it.
+
     let lower = stderr.to_ascii_lowercase();
     let missing_agent = code == Some(127)
         || lower.contains("/dev/tty")
@@ -372,9 +358,6 @@ pub fn classify_admin_failure(code: Option<i32>, stderr: &str) -> AdminFailure {
     }
 }
 
-/// Retained helper: elevated listing without a full root window. The UI
-/// no longer calls this (administrator access is a root instance now),
-/// but the classification tests keep it exercised.
 #[allow(dead_code)]
 pub fn admin_list_folder(path: &Path) -> FolderLoadResult {
     let owner = lookup_owner_name(path);
@@ -394,10 +377,7 @@ pub fn admin_list_folder(path: &Path) -> FolderLoadResult {
         Ok(exe) => exe,
         Err(err) => return make_err(format!("Could not locate helper executable: {err}")),
     };
-    // --disable-internal-agent: never fall back to pkexec's textual
-    // /dev/tty prompt (absent in this GUI process). The shell's graphical
-    // agent answers instead; standalone, classify_admin_failure turns the
-    // failure into a friendly message.
+
     let output = match Command::new("pkexec")
         .arg("--disable-internal-agent")
         .arg(&exe)
@@ -411,7 +391,7 @@ pub fn admin_list_folder(path: &Path) -> FolderLoadResult {
             return make_err("pkexec is not installed on this system.".to_owned());
         }
         Err(err) if err.raw_os_error() == Some(6) => {
-            // ENXIO: no controlling terminal for a textual agent.
+
             return make_err(AdminFailure::NoAgent.message().to_owned());
         }
         Err(err) => return make_err(format!("Could not start polkit: {err}")),
@@ -434,8 +414,6 @@ pub fn admin_list_folder(path: &Path) -> FolderLoadResult {
     }
 }
 
-/// Parses the effective uid (second field of the `Uid:` line) from
-/// `/proc/self/status` contents. Pure so it can be tested without /proc.
 pub fn parse_effective_uid(status: &str) -> Option<u32> {
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("Uid:") {
@@ -454,12 +432,6 @@ pub fn is_root_process() -> bool {
     effective_uid() == Some(0)
 }
 
-/// Environment variables carried across the pkexec boundary into the
-/// administrator instance. pkexec strips the environment by default;
-/// without these the root process would lose the Wayland display, the
-/// session runtime dir and the user's own configuration (HOME), making
-/// the window unusable or differently themed. Anything not listed here
-/// (LD_* and friends) stays stripped, as polkit intends.
 pub const ADMIN_PRESERVE_ENV: &[&str] = &[
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
@@ -475,23 +447,10 @@ pub const ADMIN_PRESERVE_ENV: &[&str] = &[
     "TERMINAL",
     "BWLISS_GLINT_LIBRARY",
     "BWLISS_REDUCED_MOTION",
-    // Invoking user's home, synthesized below when HOME itself would be
-    // reset to the target user's home by pkexec.
+
     "BWLISS_FILES_USER_HOME",
 ];
 
-/// Builds the `pkexec` launch for a new administrator Files instance at
-/// `path`: `(program, args, env)`. Shared by the CLI `--admin` re-exec
-/// (which waits for it) and the in-window "Open as root" menu actions
-/// (which spawn it detached). The child re-enters this binary with
-/// `--admin`; once its effective uid is 0 it runs directly instead of
-/// elevating again.
-///
-/// The session environment is carried via an `env` wrapper
-/// (`pkexec … env VAR=val … exe`), NOT `--preserve-env=LIST`: the
-/// polkit build on this system rejects the `=LIST` form outright
-/// (exit 127, treated as the program name), which made every launch
-/// fail silently behind a dialog that never appeared.
 pub fn admin_launch_command(path: &Path) -> (String, Vec<String>, Vec<(String, String)>) {
     let exe = env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
@@ -500,10 +459,7 @@ pub fn admin_launch_command(path: &Path) -> (String, Vec<String>, Vec<(String, S
         .iter()
         .filter_map(|name| env::var(name).ok().map(|value| ((*name).to_owned(), value)))
         .collect();
-    // pkexec resets HOME to the target user's (/root), which would lose
-    // the invoking user's theme cache, preferences and places in the
-    // administrator window. Synthesize the XDG dirs from HOME and carry
-    // the invoking home under BWLISS_FILES_USER_HOME instead.
+
     if let Some(home) = env::var("HOME").ok().filter(|h| Path::new(h).is_absolute()) {
         let base = PathBuf::from(&home);
         let synthesize = |pairs: &mut Vec<(String, String)>, name: &str, sub: &str| {
@@ -524,8 +480,7 @@ pub fn admin_launch_command(path: &Path) -> (String, Vec<String>, Vec<(String, S
             env_pairs.push(("BWLISS_FILES_USER_HOME".to_owned(), home));
         }
     }
-    // Carry the environment as explicit `env VAR=value` assignments in
-    // argv (see the `--preserve-env=LIST` note above).
+
     let mut args = vec!["--disable-internal-agent".to_owned(), "env".to_owned()];
     for (key, value) in &env_pairs {
         args.push(format!("{key}={value}"));
@@ -538,8 +493,6 @@ pub fn admin_launch_command(path: &Path) -> (String, Vec<String>, Vec<(String, S
     ("pkexec".to_owned(), args, env_pairs)
 }
 
-/// Waits for the pkexec-elevated instance. Used by the standalone
-/// `--admin` CLI form; the GUI menu spawns the same command detached.
 pub fn run_admin_reexec(path: Option<&Path>) -> Result<(), String> {
     let (program, args, env_pairs) = admin_launch_command(path.unwrap_or(Path::new("")));
     let mut command = Command::new(&program);
@@ -691,28 +644,24 @@ pub fn resolve_zed_command(paths: &[PathBuf]) -> Result<(String, Vec<String>), S
     Err("Zed is not installed".to_owned())
 }
 
-/// A parsed `.desktop` application that can open files.
 #[derive(Clone, Debug)]
 pub struct DesktopApp {
-    /// Desktop file id (file name, e.g. `org.gnome.Cheese.desktop`).
+
     pub id: String,
-    /// Display name.
+
     pub name: String,
-    /// Raw `Exec=` value.
+
     pub exec: String,
-    /// `Icon=` value (theme name or absolute path).
+
     pub icon_name: Option<String>,
-    /// Whether the app runs in a terminal.
+
     pub terminal: bool,
-    /// Mime types from `MimeType=`.
+
     pub mimes: Vec<String>,
-    /// Desktop file path.
+
     pub path: PathBuf,
 }
 
-/// MIME type guessed from a file name's extension (Lumen's daemon uses
-/// the name's type when the file itself is empty, so a new `.pdf`
-/// offers PDF apps).
 pub fn mime_for_path(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     let mime = match ext.as_str() {
@@ -860,7 +809,6 @@ fn parse_desktop_app(path: &Path) -> Option<DesktopApp> {
     })
 }
 
-/// Every launchable desktop application, higher-precedence dirs first.
 pub fn scan_desktop_apps() -> Vec<DesktopApp> {
     let mut seen = std::collections::HashSet::new();
     let mut apps = Vec::new();
@@ -886,7 +834,6 @@ pub fn scan_desktop_apps() -> Vec<DesktopApp> {
     apps
 }
 
-/// Default desktop id for `mime` from mimeapps.list files, if any.
 pub fn default_app_for_mime(mime: &str) -> Option<String> {
     let mut files = Vec::new();
     if let Some(home) = env::var_os("HOME") {
@@ -928,8 +875,6 @@ pub fn default_app_for_mime(mime: &str) -> Option<String> {
     None
 }
 
-/// Apps that can open `path`'s type: the current default first, then
-/// the rest by name, capped at eight (Lumen's daemon lists at most 8).
 pub fn apps_for_path(path: &Path) -> (Option<String>, Vec<(DesktopApp, bool)>) {
     let Some(mime) = mime_for_path(path) else {
         return (None, Vec::new());
@@ -1022,9 +967,6 @@ fn shell_join_argv(argv: &[String]) -> String {
         .join(" ")
 }
 
-/// Builds the spawn command for launching `app` on `paths`, expanding
-/// desktop-entry field codes. Terminal apps run through the user's
-/// terminal emulator.
 pub fn desktop_app_command(
     app: &DesktopApp,
     paths: &[PathBuf],
@@ -1099,8 +1041,6 @@ pub fn desktop_app_command(
     (program, argv, env_pairs)
 }
 
-/// Records `desktop_id` as the default app for `mime` in
-/// `~/.config/mimeapps.list`, preserving the rest of the file.
 pub fn set_default_app(mime: &str, desktop_id: &str) -> std::io::Result<()> {
     let Some(home) = env::var_os("HOME") else {
         return Ok(());
@@ -1484,9 +1424,6 @@ pub fn move_to_trash(path: &Path) -> Result<TrashedItem, String> {
     move_to_trash_in(path, &trash_base_dir()?)
 }
 
-/// Lexically absolute form of `path` (no symlink resolution), so the
-/// `Path=` written to a `.trashinfo` is absolute as the freedesktop
-/// trash specification requires.
 pub fn absolute_lexical(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -1505,8 +1442,6 @@ pub fn trash_info_dir() -> Result<PathBuf, String> {
     Ok(trash_base_dir()?.join("Trash/info"))
 }
 
-/// True when `a` and `b` name the same path, comparing canonical forms
-/// when both exist and absolute lexical forms otherwise.
 pub fn same_path(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
@@ -1514,7 +1449,6 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// True when `path` is the home Trash `files/` directory itself.
 pub fn is_trash_files_path(path: &Path) -> bool {
     trash_files_dir().is_ok_and(|dir| same_path(path, &dir))
 }
@@ -1528,8 +1462,7 @@ pub fn move_to_trash_in(path: &Path, data_dir: &Path) -> Result<TrashedItem, Str
         .to_string_lossy()
         .into_owned();
     let absolute = absolute_lexical(path);
-    // Never trash the root, the Trash itself, or anything already in it:
-    // restoring those would loop or destroy the trash bookkeeping.
+
     if absolute.parent().is_none() && absolute.as_os_str() == "/" {
         return Err("the file system root cannot be trashed".into());
     }
@@ -1560,8 +1493,7 @@ pub fn move_to_trash_in(path: &Path, data_dir: &Path) -> Result<TrashedItem, Str
     }
     let trashed = files_dir.join(&name);
     let info_path = info_dir.join(format!("{name}.trashinfo"));
-    // The .trashinfo lands first (freedesktop order): if the payload
-    // move fails, removing the info leaves no half-trashed item behind.
+
     let info = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         percent_encode_path(&absolute),
@@ -1579,23 +1511,19 @@ pub fn move_to_trash_in(path: &Path, data_dir: &Path) -> Result<TrashedItem, Str
     })
 }
 
-/// One item listed from the Trash: a payload in `Trash/files/` paired
-/// with its `.trashinfo` record when it has one.
 #[derive(Clone, Debug)]
 pub struct TrashRecord {
-    /// Payload basename inside `Trash/files/`.
+
     pub name: String,
-    /// Where the item came from (`Path=` in the info file); the payload
-    /// path itself when the info record is missing or unusable.
+
     pub original: PathBuf,
-    /// Payload path inside `Trash/files/`.
+
     pub trashed: PathBuf,
-    /// The `.trashinfo` path, when one exists.
+
     pub info: Option<PathBuf>,
-    /// Deletion time from the info record.
+
     pub deleted: Option<SystemTime>,
-    /// Whether a usable `.trashinfo` record backs this item. Orphans
-    /// can be deleted but not restored (their origin is unknown).
+
     pub has_info: bool,
 }
 
@@ -1609,8 +1537,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Parses a `DeletionDate=` value (`YYYY-MM-DDTHH:MM:SS`, the same
-/// clock [`format_modified`] renders) back into a `SystemTime`.
 pub fn parse_deletion_date(text: &str) -> Option<SystemTime> {
     let text = text.trim();
     let (date, time) = text.split_once('T')?;
@@ -1639,10 +1565,6 @@ pub fn parse_deletion_date(text: &str) -> Option<SystemTime> {
     Some(UNIX_EPOCH + std::time::Duration::from_secs(secs as u64))
 }
 
-/// Parses one `.trashinfo` body into `(original path, deletion time)`.
-/// The path is percent-decoded; a relative path resolves against the
-/// data dir's grandparent (home-trash records written by other tools
-/// are absolute, so this is only a fallback).
 pub fn parse_trash_info(text: &str, data_dir: &Path) -> Option<(PathBuf, Option<SystemTime>)> {
     let mut original: Option<PathBuf> = None;
     let mut deleted: Option<SystemTime> = None;
@@ -1668,10 +1590,6 @@ pub fn parse_trash_info(text: &str, data_dir: &Path) -> Option<(PathBuf, Option<
     original.map(|path| (path, deleted))
 }
 
-/// Lists the home Trash under `data_dir`: every payload in
-/// `Trash/files/` paired with its info record when present. Payloads
-/// whose info record points back inside the Trash are treated as
-/// orphans so a tampered record can never make restore loop.
 pub fn list_trash_in(data_dir: &Path) -> Vec<TrashRecord> {
     let files_dir = data_dir.join("Trash/files");
     let info_dir = data_dir.join("Trash/info");
@@ -1713,8 +1631,6 @@ pub fn list_trash() -> Result<Vec<TrashRecord>, String> {
     Ok(list_trash_in(&trash_base_dir()?))
 }
 
-/// Number of items currently in the home Trash (payloads, with or
-/// without an info record).
 pub fn trash_count_in(data_dir: &Path) -> usize {
     list_trash_in(data_dir).len()
 }
@@ -1731,9 +1647,6 @@ fn check_record_in_trash(record: &TrashRecord, data_dir: &Path) -> Result<(), St
     }
 }
 
-/// Restores one trashed item to its original path. Refuses when the
-/// destination already exists (never overwrites), when the item has no
-/// usable info record, or when the record points back into the Trash.
 pub fn restore_trash_record_in(record: &TrashRecord, data_dir: &Path) -> Result<PathBuf, String> {
     check_record_in_trash(record, data_dir)?;
     if !record.has_info {
@@ -1770,8 +1683,6 @@ pub fn restore_trash_record(record: &TrashRecord) -> Result<PathBuf, String> {
     restore_trash_record_in(record, &trash_base_dir()?)
 }
 
-/// Deletes one trashed item for good: payload plus its info record.
-/// Symlinks are unlinked, never followed (see [`remove_path`]).
 pub fn delete_trash_record_in(record: &TrashRecord, data_dir: &Path) -> Result<(), String> {
     check_record_in_trash(record, data_dir)?;
     remove_path(&record.trashed)?;
@@ -1785,8 +1696,6 @@ pub fn delete_trash_record(record: &TrashRecord) -> Result<(), String> {
     delete_trash_record_in(record, &trash_base_dir()?)
 }
 
-/// Empties the home Trash under `data_dir`, returning how many items
-/// were removed. Attempts every item; reports the first failure.
 pub fn empty_trash_in(data_dir: &Path) -> Result<usize, String> {
     let mut removed = 0usize;
     let mut first_error: Option<String> = None;
@@ -1811,8 +1720,6 @@ pub fn empty_trash() -> Result<usize, String> {
     empty_trash_in(&trash_base_dir()?)
 }
 
-/// Finds the trash record for a payload path currently listed in the
-/// Trash (the UI keeps entry paths pointing at payloads).
 pub fn trash_record_for_payload(trashed: &Path) -> Option<TrashRecord> {
     let data = trash_base_dir().ok()?;
     list_trash_in(&data)
@@ -1820,10 +1727,6 @@ pub fn trash_record_for_payload(trashed: &Path) -> Option<TrashRecord> {
         .find(|record| same_path(&record.trashed, trashed))
 }
 
-/// Trash contents as ordinary folder entries for the Files UI: the
-/// display name is the original basename, `modified` is the deletion
-/// time, and `path` stays the payload so previews/open work on the
-/// real bytes. Payloads without an info record show their trash name.
 pub fn read_trash_entries_in(data_dir: &Path) -> Vec<Entry> {
     let mut entries = Vec::new();
     for record in list_trash_in(data_dir) {
@@ -1832,8 +1735,7 @@ pub fn read_trash_entries_in(data_dir: &Path) -> Vec<Entry> {
         let folder = meta
             .as_ref()
             .is_some_and(|m| m.is_dir() && !m.file_type().is_symlink());
-        // A symlink to a directory reads as a folder for display (the
-        // payload link itself is what open/restore will move).
+
         let folder = folder || (symlink && fs::metadata(&record.trashed).is_ok_and(|m| m.is_dir()));
         let bytes = if folder {
             0
@@ -1874,9 +1776,6 @@ pub fn read_trash_entries() -> Result<Vec<Entry>, String> {
     Ok(read_trash_entries_in(&trash_base_dir()?))
 }
 
-/// Deletes paths permanently (no Trash round-trip, no undo). Refuses
-/// the file-system root and the Trash directory itself. Returns how
-/// many were deleted plus one error string per failure.
 pub fn delete_permanently(paths: &[PathBuf]) -> (usize, Vec<String>) {
     let mut deleted = 0usize;
     let mut errors = Vec::new();
@@ -2330,8 +2229,6 @@ pub fn load_bookmarks(home: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Removes one bookmark from both GTK bookmark files, preserving
-/// every other line verbatim. True when a line was dropped.
 pub fn remove_bookmark(home: &Path, path: &Path) -> bool {
     let canonical = fs::canonicalize(path).ok();
     let same = |candidate: &Path| -> bool {
@@ -2490,9 +2387,7 @@ pub fn load_mounts() -> (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) {
 }
 
 fn char_width_factor(ch: char) -> f32 {
-    // Tuned to the bundled Google Sans Flex (matches the shell's
-    // `full_text_width` factors): the previous generic factors
-    // under-measured by ~5%, visibly off-centring icon+label groups.
+
     match ch {
         ' ' => 0.28,
         'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '|' | '\'' | '`' => 0.28,
@@ -2588,26 +2483,17 @@ pub fn wrap_text(text: &str, max_width: f32, size: f32, max_lines: usize) -> Vec
     lines
 }
 
-/// Monospace advance used for preview wrapping: every cell (after tab
-/// expansion) is 0.6em wide, matching the drawn Mono face closely enough
-/// that wrapped lines stay inside their budget.
 pub const MONO_ADVANCE_EM: f32 = 0.6;
 
-/// Columns a tab advances to in [`wrap_mono_text`].
 pub const MONO_TAB_WIDTH: usize = 4;
 
-/// Wrap text for the monospace preview: tabs expand to the next
-/// [`MONO_TAB_WIDTH`]-column stop, then each source line wraps anywhere
-/// (Lumen-style) so no emitted line exceeds `max_width` at
-/// [`MONO_ADVANCE_EM`] per cell. Blank source lines stay blank. Output is
-/// capped at `max_lines` lines with no ellipsis.
 pub fn wrap_mono_text(text: &str, max_width: f32, size: f32, max_lines: usize) -> Vec<String> {
     if max_lines == 0 || max_width <= 0.0 || size <= 0.0 {
         return Vec::new();
     }
     let advance = MONO_ADVANCE_EM * size;
     let mut cols = ((max_width / advance).floor() as usize).min(1_000_000);
-    // Correct float rounding at exact-fit boundaries.
+
     while cols > 0 && cols as f32 * advance > max_width {
         cols -= 1;
     }
@@ -2622,10 +2508,7 @@ pub fn wrap_mono_text(text: &str, max_width: f32, size: f32, max_lines: usize) -
         if out.len() >= max_lines {
             break;
         }
-        // Expand tabs against the current column, then chunk the
-        // expanded line into cells-wide pieces. An empty source line
-        // yields one empty output line; an exactly-full final chunk
-        // yields no trailing empty line.
+
         let mut current = String::new();
         let mut col = 0usize;
         let emit = |current: &mut String, out: &mut Vec<String>| {
@@ -2659,21 +2542,15 @@ pub fn wrap_mono_text(text: &str, max_width: f32, size: f32, max_lines: usize) -
     out
 }
 
-/// Centred icon+label pill geometry (the Unlock/Retry error-card button).
-///
-/// `content_w = icon_w + gap + text_w`; the pill is
-/// `max(content_w + 2·pad, min_w)` wide, and the icon+label group is
-/// centred in it: the icon is centred in its slot and the text starts
-/// right after the gap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PillGeometry {
-    /// Pill width.
+
     pub btn_w: f32,
-    /// Icon + gap + text width.
+
     pub content_w: f32,
-    /// Absolute x of the icon's centre (for a centre-anchored icon draw).
+
     pub icon_cx: f32,
-    /// Absolute x where the label text starts.
+
     pub text_x: f32,
 }
 
@@ -2762,7 +2639,6 @@ pub fn read_system_clipboard() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// Files preferences persisted in Bwliss `preferences.json` under `files*` keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilesPrefs {
     pub grid: bool,
@@ -2934,7 +2810,7 @@ mod tests {
         fs::write(&b, b"b").unwrap();
         move_to_trash_in(&a, &data).unwrap();
         move_to_trash_in(&b, &data).unwrap();
-        // a second file with the same name gets a distinct payload
+
         fs::write(&a, b"a2").unwrap();
         move_to_trash_in(&a, &data).unwrap();
 
@@ -2949,7 +2825,6 @@ mod tests {
             .all(|e| e.name == "a.txt" || e.name == "b.txt"));
         assert!(entries.iter().all(|e| e.modified.is_some()));
 
-        // restore refuses to overwrite an existing destination
         fs::write(&a, b"blocker").unwrap();
         let rec_a = records.iter().find(|r| r.original == a).unwrap().clone();
         assert!(restore_trash_record_in(&rec_a, &data).is_err());
@@ -2959,7 +2834,6 @@ mod tests {
         assert_eq!(fs::read(&a).unwrap(), b"a2");
         assert_eq!(trash_count_in(&data), 2);
 
-        // permanent delete of one record, then empty the rest
         let rec_b = list_trash_in(&data)
             .into_iter()
             .find(|r| r.original == b)
@@ -2979,9 +2853,9 @@ mod tests {
         let info = data.join("Trash/info");
         fs::create_dir_all(&files).unwrap();
         fs::create_dir_all(&info).unwrap();
-        // payload with no info record: listed, deletable, not restorable
+
         fs::write(files.join("lonely.txt"), b"x").unwrap();
-        // info record pointing back into the Trash: restore must refuse
+
         fs::write(files.join("loop"), b"y").unwrap();
         fs::write(
             info.join("loop.trashinfo"),
@@ -2999,7 +2873,7 @@ mod tests {
         let looped = records.iter().find(|r| r.name == "loop").unwrap();
         assert!(!looped.has_info);
         assert!(restore_trash_record_in(looped, &data).is_err());
-        // permanent delete still works for both
+
         assert_eq!(empty_trash_in(&data).unwrap(), 2);
         assert_eq!(trash_count_in(&data), 0);
         fs::remove_dir_all(&root).unwrap();
@@ -3076,7 +2950,7 @@ mod tests {
             ("My Docs".into(), PathBuf::from("/tmp/My Docs"))
         );
         assert_eq!(bookmarks[1].0, "Raw");
-        // Removing a bookmark drops only its line, in both GTK files.
+
         let root = std::env::temp_dir().join(format!("bwliss-bookmarks-{}", std::process::id()));
         let cfg = root.join(".config/gtk-3.0");
         fs::create_dir_all(&cfg).unwrap();
@@ -3180,7 +3054,7 @@ mod tests {
 
     #[test]
     fn admin_failure_classifies_cancel_missing_agent_and_other() {
-        // 126: user dismissed the dialog, whatever pkexec printed.
+
         assert_eq!(
             classify_admin_failure(Some(126), ""),
             AdminFailure::Cancelled
@@ -3193,14 +3067,13 @@ mod tests {
             AdminFailure::Cancelled.message(),
             "Authentication was cancelled."
         );
-        // 127: authorization could not be obtained — never raw stderr.
+
         assert_eq!(classify_admin_failure(Some(127), ""), AdminFailure::NoAgent);
         assert_eq!(
             classify_admin_failure(Some(127), "Authentication failed"),
             AdminFailure::NoAgent
         );
-        // Textual fallback / ENXIO at any other code: friendly message,
-        // and the raw /dev/tty text must not leak through.
+
         for stderr in [
             "Error opening terminal: /dev/tty: No such device or address",
             "polkit-agent-helper-1: /dev/tty: No such device or address",
@@ -3218,7 +3091,7 @@ mod tests {
                 "No authentication agent is available — start Bwliss and try again"
             );
         }
-        // Unrelated failures keep their stderr; empty stderr is generic.
+
         assert_eq!(
             classify_admin_failure(Some(1), "  disk exploded  "),
             AdminFailure::Failed("disk exploded".to_owned())
@@ -3235,7 +3108,7 @@ mod tests {
 
     #[test]
     fn pill_geometry_centres_the_icon_label_group() {
-        // Minimum-width pill ("Unlock"-sized label): group still centred.
+
         let geom = pill_geometry(200.0, 18.0, 8.0, 44.0, 15.0, 116.0);
         assert_eq!(geom.content_w, 70.0);
         assert_eq!(geom.btn_w, 116.0);
@@ -3243,7 +3116,7 @@ mod tests {
         let group_right = geom.text_x + 44.0;
         assert_eq!((group_left + group_right) * 0.5, 200.0);
         assert_eq!(geom.text_x, geom.icon_cx + 9.0 + 8.0);
-        // Long label: pill grows past the minimum with symmetric padding.
+
         let geom = pill_geometry(200.0, 18.0, 8.0, 200.0, 15.0, 116.0);
         assert_eq!(geom.content_w, 226.0);
         assert_eq!(geom.btn_w, 256.0);
@@ -3252,7 +3125,7 @@ mod tests {
         let group_right = geom.text_x + 200.0;
         assert_eq!(group_left - btn_left, 15.0);
         assert_eq!(btn_left + geom.btn_w - group_right, 15.0);
-        // Degenerate widths clamp instead of going negative.
+
         let geom = pill_geometry(50.0, -4.0, -1.0, -10.0, -2.0, -8.0);
         assert_eq!(geom.content_w, 0.0);
         assert_eq!(geom.btn_w, 0.0);
@@ -3261,13 +3134,13 @@ mod tests {
 
     #[test]
     fn mono_wrap_expands_tabs_and_respects_the_budget() {
-        // 0.6em at size 10 = 6pt per cell; 60pt budget = 10 cells.
+
         let lines = wrap_mono_text("\ta\tb", 60.0, 10.0, 4);
         assert_eq!(lines, vec!["    a   b".to_owned()]);
-        // Tab split across a wrap boundary.
+
         let lines = wrap_mono_text("ab\tcdefgh", 30.0, 10.0, 4);
         assert_eq!(lines, vec!["ab  c".to_owned(), "defgh".to_owned()]);
-        // Exact fit: no trailing empty line; one cell over wraps anywhere.
+
         assert_eq!(
             wrap_mono_text("abcd", 24.0, 10.0, 4),
             vec!["abcd".to_owned()]
@@ -3276,7 +3149,7 @@ mod tests {
             wrap_mono_text("abcde", 24.0, 10.0, 4),
             vec!["abcd".to_owned(), "e".to_owned()]
         );
-        // Blank source lines are preserved; wrapping resets per line.
+
         assert_eq!(
             wrap_mono_text("a\n\nbbbbb", 18.0, 10.0, 8),
             vec![
@@ -3286,7 +3159,7 @@ mod tests {
                 "bb".to_owned()
             ]
         );
-        // Caps and degenerate inputs.
+
         assert_eq!(wrap_mono_text("abcdefgh", 24.0, 10.0, 1).len(), 1);
         assert!(wrap_mono_text("abc", 24.0, 10.0, 0).is_empty());
         assert!(wrap_mono_text("abc", 0.0, 10.0, 4).is_empty());
@@ -3296,8 +3169,7 @@ mod tests {
 
     #[test]
     fn mono_wrap_xml_fixture_fits_the_hero_budget() {
-        // A long XML line (the screenshot case): Sans-tuned ellipsizing
-        // let this spill past the card; mono wrapping must not.
+
         let xml = "\t<application android:label=\"Bwliss Files \
                    android:icon=\"@mipmap/ic_launcher\" android:allowBackup=\"true\">";
         let (max_width, size, max_lines) = (264.0f32, 11.0f32, 6usize);
@@ -3310,7 +3182,7 @@ mod tests {
                 "line over budget: {line:?}"
             );
         }
-        // Content is preserved: unwrapped output is the tab-expanded line.
+
         let joined: String = lines.concat();
         let expected: String = xml
             .chars()
@@ -3358,8 +3230,7 @@ mod tests {
         let (program, args, env_pairs) = admin_launch_command(Path::new("/root"));
         assert_eq!(program, "pkexec");
         assert!(args.contains(&"--disable-internal-agent".to_string()));
-        // Session env rides as `env VAR=value` argv assignments (the
-        // `--preserve-env=LIST` form is rejected by this polkit build).
+
         assert!(args.contains(&"env".to_string()));
         for var in ["WAYLAND_DISPLAY=", "XDG_RUNTIME_DIR="] {
             assert!(
@@ -3373,7 +3244,7 @@ mod tests {
         );
         assert!(args.contains(&"--admin".to_string()));
         assert_eq!(args.last().unwrap(), "/root");
-        // Only allowlisted variables are forwarded, and only when set.
+
         for (key, _) in &env_pairs {
             assert!(
                 ADMIN_PRESERVE_ENV.contains(&key.as_str()),

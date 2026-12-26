@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! File picker (chooser) configuration, glob/MIME filters, and structured output.
+//! File picker (chooser) configuration, glob/MIME filters, and.
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// Picker mode requested by `--chooser` CLI flags or the XDG Desktop Portal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChooserMode {
     #[default]
@@ -15,7 +14,6 @@ pub enum ChooserMode {
     SaveFiles,
 }
 
-/// One selectable file filter (e.g. `"Images" -> ["*.png", "*.jpg", "image/*"]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChooserFilter {
     pub label: String,
@@ -23,7 +21,7 @@ pub struct ChooserFilter {
 }
 
 impl ChooserFilter {
-    /// Parses a CLI filter spec `"Label|*.png;*.jpg"` or bare `"*.png;*.jpg"`.
+
     pub fn parse_cli(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -50,12 +48,10 @@ impl ChooserFilter {
         Some(Self { label, patterns })
     }
 
-    /// Returns `true` when this filter accepts every file (`*` or `*.*`).
     pub fn is_catch_all(&self) -> bool {
         self.patterns.iter().any(|p| p == "*" || p == "*.*")
     }
 
-    /// Returns `true` if a non-directory filename matches any pattern in this filter.
     pub fn matches_name(&self, name: &str) -> bool {
         if self.patterns.is_empty() || self.is_catch_all() {
             return true;
@@ -78,7 +74,6 @@ impl ChooserFilter {
     }
 }
 
-/// Full configuration for a `--chooser` session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChooserConfig {
     pub mode: ChooserMode,
@@ -152,7 +147,6 @@ impl ChooserConfig {
         self.filters.get(self.active_filter)
     }
 
-    /// Ensures an `"All files (*)"` option exists whenever custom filters are supplied.
     pub fn ensure_all_files_fallback(&mut self) {
         if !self.filters.is_empty() && !self.filters.iter().any(ChooserFilter::is_catch_all) {
             self.filters.push(ChooserFilter {
@@ -165,7 +159,6 @@ impl ChooserConfig {
         }
     }
 
-    /// Formats chosen paths either as JSON (`--json`) or newline-delimited paths.
     pub fn format_output(&self, paths: &[PathBuf]) -> String {
         if self.json_output {
             let path_strs: Vec<String> = paths
@@ -189,7 +182,6 @@ impl ChooserConfig {
     }
 }
 
-/// Encodes an absolute path into an RFC-3986 `file://` URI.
 pub fn path_to_file_uri(path: &Path) -> String {
     let mut out = String::from("file://");
     for &byte in path.as_os_str().as_bytes() {
@@ -202,7 +194,6 @@ pub fn path_to_file_uri(path: &Path) -> String {
     out
 }
 
-/// Simple case-insensitive glob matching supporting `*` and `?`.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();

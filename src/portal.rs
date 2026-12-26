@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native Rust XDG Desktop Portal `org.freedesktop.impl.portal.FileChooser`
-//! backend served directly by `bwliss-files --portal-serve`, plus installer
-//! helpers (`--portal`, `--portal-off`).
+//! Native Rust XDG Desktop Portal `org.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -21,7 +19,6 @@ use crate::chooser::{path_to_file_uri, ChooserConfig, ChooserFilter, ChooserMode
 pub const PORTAL_BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.bwliss";
 pub const PORTAL_OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 
-/// Request handed to the persistent warm chooser thread inside `--portal-serve`.
 pub(crate) struct WarmChooserRequest {
     pub config: ChooserConfig,
     pub initial_folder: Option<PathBuf>,
@@ -36,7 +33,6 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Active child chooser process tracked so `Request::Close` cancels it cleanly.
 #[derive(Clone, Default)]
 struct ActiveRequest {
     child: Arc<Mutex<Option<Child>>>,
@@ -147,7 +143,7 @@ impl FileChooserPortal {
                         .object_server()
                         .remove::<PortalRequest, _>(&handle);
                 }
-                // Warm thread exited; drop sender so future calls fall back immediately.
+
                 if let Ok(mut guard) = self.warm_tx.lock() {
                     *guard = None;
                 }
@@ -187,7 +183,7 @@ impl FileChooserPortal {
                 if let Ok(mut guard) = active.child.lock() {
                     *guard = Some(child);
                 }
-                // Wait for child output off the lock so Request::Close can kill it.
+
                 let output = loop {
                     if active.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                         if let Ok(mut guard) = active.child.lock() {
@@ -308,7 +304,7 @@ fn portal_filter_to_cli(label: &str, rules: &[(u32, String)]) -> Option<String> 
     }
     let clean_label = label.replace('|', " ");
     let spec = format!("{clean_label}|{}", patterns.join(";"));
-    // Validate via ChooserFilter so malformed strings are skipped cleanly.
+
     ChooserFilter::parse_cli(&spec).map(|_| spec)
 }
 
@@ -455,7 +451,6 @@ impl FileChooserPortal {
     }
 }
 
-/// Runs the blocking XDG Desktop Portal `FileChooser` D-Bus service.
 pub fn serve_portal() -> Result<(), Box<dyn Error>> {
     let exe = std::env::current_exe()?;
     let (warm_tx, warm_rx) = mpsc::channel();
@@ -481,7 +476,6 @@ pub fn serve_portal() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Installs user D-Bus service, `.portal` descriptor, and `portals.conf` routing.
 pub fn install_portal_in(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let dbus_dir = home.join(".local/share/dbus-1/services");
     let portal_dir = home.join(".local/share/xdg-desktop-portal/portals");
@@ -513,7 +507,6 @@ pub fn install_portal_in(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, Box<dy
     Ok(vec![service_path, portal_path, conf_path])
 }
 
-/// Removes the Bwliss file-chooser portal registration from `home`.
 pub fn uninstall_portal_in(home: &Path) -> Result<(), Box<dyn Error>> {
     let service_path = home
         .join(".local/share/dbus-1/services")
@@ -558,7 +551,7 @@ fn update_portals_conf(existing: &str, enable: bool) -> String {
                 out.push(desired.clone());
                 replaced = true;
             }
-            // When disabling, drop the bwliss override line so default portal takes over.
+
             continue;
         }
         out.push(line);

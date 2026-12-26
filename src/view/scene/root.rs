@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow top-level scene composition and layered overlay rendering.
+//! FilesWindow top-level scene composition and layered overlay.
 
 use super::*;
 use crate::render::icon_vcenter;
@@ -49,8 +49,7 @@ impl FilesWindow {
         let h = self.target.logical_h as f32;
         let scale = (look.dp(100.) / 100.).clamp(0.7, 1.5).min(w / 540.);
         let dp = |v: f32| v * scale;
-        // Corner-scaled radius for card-sized radii (v >= 8), through the
-        // local scale so the narrow-window cap still applies.
+
         let rad = |v: f32| {
             if v >= 8.0 {
                 dp(v) * look.corner_scale
@@ -99,8 +98,7 @@ impl FilesWindow {
         };
         let content_x = if narrow { dp(12.) } else { dock_w.max(dp(12.)) };
         let content_right = w - dp(12.) - preview_w;
-        // Administrator banner strip (root instance only), between the tab
-        // strip and the content pane, like Nautilus's admin warning.
+
         let banner_h = if self.admin { dp(30.) } else { 0.0 };
         let content_y = top_h + tab_h + banner_h;
         let content_bottom = h - chooser_h - dp(12.);
@@ -180,7 +178,6 @@ impl FilesWindow {
             );
         };
 
-        // Top header bar (64dp tall, matching Lumen: toggle, nav aligned with sidebar, path pill, 4 tools).
         let cy = top_h * 0.5;
         let btn = dp(38.);
         let toolbar_style = glint::navigation::ToolbarStyle {
@@ -225,7 +222,7 @@ impl FilesWindow {
         };
         let toggle_active = narrow && self.drawer_open;
         {
-            // Menu toggle carries accent ink when the drawer is open.
+
             let mut active_style = toolbar_style;
             active_style.active_fill = [0.0; 4];
             active_style.active_ink = accent;
@@ -365,7 +362,6 @@ impl FilesWindow {
             &mut layout,
         );
 
-        // Animated navigation tab strip (44dp tall, 36dp pill chips).
         let tab_strip_x = content_x;
         let tab_strip_w = (w - dp(12.) - tab_strip_x).max(dp(80.));
         let chip_h = dp(TAB_CHIP_H);
@@ -445,8 +441,7 @@ impl FilesWindow {
                 .unwrap_or(1.0);
             let hit = Hit::Tab(index);
             let close_hit = Hit::TabClose(index);
-            // Hovering/interacting with the child close button must keep the
-            // parent tab's hover highlight stable instead of flickering off.
+
             let ht = av(hover_anim, &hit)
                 .max(av(hover_anim, &close_hit))
                 .max(av(press_anim, &close_hit));
@@ -555,7 +550,6 @@ impl FilesWindow {
         layout.tabs = chip_rects;
         let pill_target = active_chip.or(self.tab_pill_target);
 
-        // Administrator banner: persistent root signalling under the tabs.
         if self.admin && banner_h > 0.0 {
             let banner = Rect {
                 x: content_x,
@@ -589,7 +583,6 @@ impl FilesWindow {
             );
         }
 
-        // Main floating content pane.
         if content.w > 0.0 && content.h > 0.0 {
             rounded(&mut scene, content, rad(24.), pane_fill);
             scene.outlined_round_rect(
@@ -736,12 +729,7 @@ impl FilesWindow {
                     );
                     by += dp(18.);
                 }
-                // Centre the icon+label group in the pill. The text
-                // width must be the renderer's own estimate
-                // (glint `text_width`): the crude per-char estimate
-                // under-measured long labels, so the text overran the
-                // pill's right padding and the group sat left-heavy.
-                // 40dp M3 button height, 20dp side padding.
+
                 let label_size = role_size(look, TypeRole::LabelLarge);
                 let geom = pill_geometry(
                     block_cx,
@@ -812,7 +800,7 @@ impl FilesWindow {
                 } else {
                     format!("Nothing matches “{}”", tab.query)
                 };
-                // Title-only empty state: no subtitle line under the label.
+
                 let body = "";
                 glint::feedback::paint_empty_state(
                     &mut scene,
@@ -1133,7 +1121,7 @@ impl FilesWindow {
                     };
                     regions.push((rect, Hit::Sort(key)));
                 }
-                // Paint shrink-away exiting ghosts for recently deleted items.
+
                 for ghost in &self.exiting_items {
                     let t = (ghost.elapsed / ghost.duration.max(0.001)).clamp(0.0, 1.0);
                     let alpha = (1.0 - t).max(0.0);
@@ -1187,7 +1175,6 @@ impl FilesWindow {
         }
         layout.scrollbar_metrics = content_scrollbar_metrics;
 
-        // Status bar inside the bottom of the content pane.
         if content.w > 0.0 && content.h > 0.0 {
             let status_y = content.bottom() - status_h * 0.5 - dp(1.);
             let status_text = if let Some(tab) = self.tabs.get(self.active) {
@@ -1283,7 +1270,6 @@ impl FilesWindow {
             }
         }
 
-        // Wide sidebar (sits directly on the translucent frame).
         let sidebar_w = if narrow { drawer_w } else { dock_w };
         let sidebar_rect = Rect {
             x: dp(6.),
@@ -1307,7 +1293,6 @@ impl FilesWindow {
             );
         }
 
-        // Preview pane.
         if preview_w > 1.0 && !narrow {
             let sheet_w = (preview_w - dp(12.)).max(0.0);
             let sheet = Rect {
@@ -1329,7 +1314,6 @@ impl FilesWindow {
             );
         }
 
-        // Snackbar inside the reserved strip above the status bar.
         if let Some(snack) = self.snack.as_ref().filter(|_| !drawer_overlay) {
             let snack_h = dp(40.);
             let snack_rect = Rect {
@@ -1386,7 +1370,6 @@ impl FilesWindow {
             }
         }
 
-        // Lively Material 3 Chooser action bar (open, multi-open, directory, save, save-files).
         if let Some(cfg) = self.chooser.clone() {
             if !drawer_overlay {
                 let bar = Rect {
@@ -1417,7 +1400,6 @@ impl FilesWindow {
                     bar.cy()
                 };
 
-                // Top row in SaveFile mode: Material 3 outlined filename input + overwrite warning chip.
                 if save_single {
                     let input_h = dp(34.);
                     let input_y = bar.y + dp(10.);
@@ -1471,7 +1453,7 @@ impl FilesWindow {
                             TypeRole::BodyMedium,
                         );
                     } else {
-                        // Selection highlight when anchor != cursor
+
                         let a = self.chooser_name_anchor.min(self.chooser_name.len());
                         let c = self.chooser_name_cursor.min(self.chooser_name.len());
                         let body_w = role_weight(TypeRole::BodyMedium);
@@ -1554,7 +1536,6 @@ impl FilesWindow {
                     }
                 }
 
-                // Action buttons on the right of the action row
                 let accept_label = cfg.effective_accept_label();
                 let accept_w = (glint::desktop_widgets::text_width(
                     accept_label,
@@ -1622,7 +1603,6 @@ impl FilesWindow {
                 };
                 layout.select_file = Some(accept_rect);
 
-                // Left status pill: lively selection count or destination folder summary
                 let selection = self.selected_paths();
                 let left_text = if save_single {
                     format!("In: {}", path_title(&self.current_path(), &self.home))
@@ -1674,7 +1654,6 @@ impl FilesWindow {
                     TypeRole::LabelLarge,
                 );
 
-                // Filter dropdown button
                 if let Some(fr) = filter_rect {
                     let ht = av(hover_anim, &Hit::ChooserFilterButton);
                     scene.outlined_round_rect(
@@ -1746,7 +1725,6 @@ impl FilesWindow {
                     );
                     regions.push((fr, Hit::ChooserFilterButton));
 
-                    // Floating Material 3 filter selector card directly above the filter button
                     if self.chooser_filter_open {
                         let row_h = dp(32.);
                         let pad = dp(6.);
@@ -1845,7 +1823,6 @@ impl FilesWindow {
                     }
                 }
 
-                // Cancel / Select folder / Primary accept buttons with spring press morph
                 let mut btns: Vec<(Rect, Hit, &str, bool)> =
                     vec![(cancel_rect, Hit::ChooserCancel, "Cancel", false)];
                 if let Some(fr) = folder_rect {
@@ -1905,7 +1882,6 @@ impl FilesWindow {
             }
         }
 
-        // Selection marquee band.
         if let Some(band) = &self.band {
             let x0 = band.from.0.min(band.to.0);
             let y0 = band.from.1.min(band.to.1);
@@ -1925,9 +1901,6 @@ impl FilesWindow {
             }
         }
 
-        // Separate overlay scene rendered via Renderer::render_layers so menus and
-        // dialogs sit cleanly over live text/images without wiping the base scene
-        // and without dimming the window on right-click.
         let mut overlay: Option<Scene> = None;
         let modal_frame = glint::modal::ModalFrame::new(self.modal_progress);
         let mut dialog_card: Option<(Rect, f32)> = None;
@@ -2012,10 +1985,7 @@ impl FilesWindow {
                     regions.truncate(regions_before);
                 }
             }
-            // When the native popup surface is live the menu paints
-            // there (compositor-flipped, frosted glass); the in-window
-            // paint below is the fallback for when popup creation
-            // failed.
+
             if !self.menu_popup_active {
                 if let Some(menu) = &self.menu {
                     regions.push((
@@ -2078,10 +2048,7 @@ impl FilesWindow {
         self.sidebar_pill_target = sidebar_target;
         self.visible_items = visible_items;
         self.dirty = false;
-        // Modal backdrop: the window stays sharp and opaque, dimmed
-        // by the overlay scrim, with a frosted blur clipped tight to
-        // the popup card so it never bleeds over the drop shadow.
-        // Fade the frost with the card while keeping the blur radius steady.
+
         let scene = if let Some((card, card_radius)) = dialog_card {
             scene.frosted_clipped(
                 dp(20.0),

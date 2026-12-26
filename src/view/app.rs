@@ -18,18 +18,12 @@ pub fn highest_fill_or(high: [f32; 4], alpha: f32) -> [f32; 4] {
     with_alpha(high, (alpha * 0.9).clamp(0.35, 1.0))
 }
 
-// ---------------------------------------------------------------------------
-// App integration
-// ---------------------------------------------------------------------------
-
 impl App {
     pub fn open_files(&mut self) -> Result<(), String> {
         if self.files.is_some() {
             return Ok(());
         }
-        // In an administrator instance HOME is /root (pkexec resets it);
-        // the invoking user's home rides along so places, bookmarks and
-        // titles still point at the real home. Falls back to HOME.
+
         let home_var = if self.admin {
             std::env::var_os("BWLISS_FILES_USER_HOME")
                 .filter(|v| Path::new(v).is_absolute())
@@ -55,10 +49,7 @@ impl App {
                 places.push((name.to_owned(), icon, path));
             }
         }
-        // Trash place. A normal instance creates the freedesktop
-        // directories on demand; an administrator instance must not
-        // create root-owned directories inside the user's data home,
-        // so it only browses a Trash that already exists.
+
         let trash_files =
             ops::trash_files_dir().unwrap_or_else(|_| home.join(".local/share/Trash/files"));
         if !self.admin {
@@ -255,12 +246,7 @@ impl App {
 
     pub fn files_tick(&mut self, dt: f32) -> bool {
         self.poll_file_drop();
-        // Animate cornerScale toward the preference target (item 8):
-        // paint paths read look.corner_scale, so stepping it here morphs
-        // every radius. The stored theme stays unpunched and the accent
-        // punch is applied fresh each frame (as the shell does), so a
-        // live punch change applies on the next frame after the 350ms
-        // poll without compounding.
+
         let corner_prev = self.look.corner_scale;
         let corner_dt = if self.corner_reset_dt {
             self.corner_reset_dt = false;
@@ -276,8 +262,7 @@ impl App {
             self.reduced_motion,
         );
         let corner_animating = self.look.corner_scale != self.corner_target;
-        // Native popup surface lifecycle + render (its own tween
-        // drives frames independently of the window's dirty flag).
+
         let popup_animating = self.render_menu_popup(dt);
         let Some(f) = &mut self.files else {
             return corner_animating || popup_animating;

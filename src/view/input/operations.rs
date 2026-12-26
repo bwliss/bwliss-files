@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow file operations, undo/transfer/conflict handling and context menus.
+//! FilesWindow file operations, undo/transfer/conflict handling.
 
 use super::*;
 
-/// Logical pixels kept clear around a popup card for its shadow falloff.
 const POPUP_MARGIN: f32 = 24.0;
 
 impl FilesWindow {
@@ -24,9 +23,6 @@ impl FilesWindow {
         self.show_snackbar(message.into(), None);
     }
 
-    /// Detached `pkexec` spawn of a new administrator Files instance at
-    /// `path` (a file opens its parent with the file selected). Polkit
-    /// asks once; the elevated child runs its own root window.
     pub fn open_as_root_outcome(path: &Path) -> Outcome {
         let (program, args, env) = ops::admin_launch_command(path);
         Outcome::Spawn {
@@ -112,9 +108,6 @@ impl FilesWindow {
         }
     }
 
-    /// Removes deleted/trashed items immediately so the list never flashes
-    /// back to the top, spawns Lumen-style shrink-away ghosts, and glides
-    /// remaining rows/cells smoothly into their vacated slots.
     fn optimistic_remove_paths(&mut self, paths: &[PathBuf]) {
         if paths.is_empty() {
             return;
@@ -261,24 +254,18 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// True when the active tab is showing the Trash (its entries are
-    /// trash records whose paths point at payloads in `Trash/files/`).
     pub fn in_trash_view(&self) -> bool {
         self.active_tab()
             .is_some_and(|tab| ops::same_path(tab.path(), &self.trash_files))
     }
 
-    /// Administrator (root) instance: deletions here are permanent
-    /// after a confirmation modal, never a trip through the user's
-    /// Trash (which a root process would litter with root-owned files
-    /// under the preserved `XDG_DATA_HOME`).
     pub fn root_mode(&self) -> bool {
         self.admin
     }
 
     pub fn trash_selection(&mut self) {
         if self.in_trash_view() {
-            // Delete inside the Trash means delete for good.
+
             self.delete_forever_selection();
             return;
         }
@@ -328,9 +315,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Shift+Delete / "Delete Permanently": immediate permanent
-    /// deletion in a normal instance. In root mode every deletion
-    /// first goes through the confirmation modal instead.
     pub fn delete_forever_selection(&mut self) {
         if self.root_mode() {
             self.confirm_delete_selection();
@@ -401,8 +385,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Trash records for the current selection (payload paths), in
-    /// selection order. Entries that no longer resolve are skipped.
     pub fn selected_trash_records(&self) -> Vec<ops::TrashRecord> {
         let mut records = Vec::new();
         for path in self.selected_paths() {
@@ -418,9 +400,6 @@ impl FilesWindow {
         records
     }
 
-    /// Restores the selected trashed items to their original paths.
-    /// Items whose original location is unknown, or whose destination
-    /// now exists, stay in the Trash with an error note.
     pub fn restore_selection(&mut self) {
         if !self.in_trash_view() {
             return;
@@ -460,9 +439,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Restores one payload then opens the restored item (folder:
-    /// navigate, file: open). Used when a trashed entry is activated.
-    /// Returns true when the activation was handled here.
     pub fn restore_and_open(
         &mut self,
         payload: &Path,
@@ -497,9 +473,6 @@ impl FilesWindow {
         }
     }
 
-    /// Root-mode (and trash-view menu) confirmation modal before a
-    /// permanent delete. Cancel is the primary button, so Enter/Esc
-    /// can never delete by accident.
     pub fn confirm_delete_selection(&mut self) {
         if self.in_trash_view() {
             let records = self.selected_trash_records();
@@ -519,8 +492,6 @@ impl FilesWindow {
         self.open_confirm_delete_dialog(paths, Vec::new(), false, count);
     }
 
-    /// "Empty Trash…" confirmation modal (always confirmed, in every
-    /// mode: emptying is irreversible by definition).
     pub fn confirm_empty_trash(&mut self) {
         let Ok(records) = ops::list_trash() else {
             return;
@@ -623,8 +594,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Runs a confirmed permanent delete (root mode, trash-view menu,
-    /// or Empty Trash). No undo entry: the items are gone for good.
     pub fn resolve_delete_forever(&mut self) {
         let Some(dialog) = self.dialog.take() else {
             return;
@@ -860,8 +829,7 @@ impl FilesWindow {
             return;
         }
         if self.in_trash_view() {
-            // Pasting into the Trash would strand payloads without
-            // info records; trashing is the menu/keyboard delete path.
+
             self.show_error("Items cannot be pasted into the Trash — use Move to Trash instead");
             return;
         }
@@ -1165,7 +1133,7 @@ impl FilesWindow {
         if !state.errors.is_empty() {
             self.show_error(state.errors.join("; "));
         } else if state.completed == 0 {
-            // All items were skipped or the operation was cancelled.
+
         } else if state.kind == TransferKind::Move {
             let count = state.completed;
             self.show_snackbar(
@@ -1330,8 +1298,6 @@ impl FilesWindow {
         self.open_menu(items, pos);
     }
 
-    /// Context menu inside the Trash: restore or delete for good.
-    /// Opening an item (menu or double-click) restores it first.
     pub fn trash_item_menu(&mut self, pos: (f32, f32), selected: &[Entry]) {
         let records = self.selected_trash_records();
         let restorable = records.iter().any(|record| record.has_info);
@@ -1369,9 +1335,6 @@ impl FilesWindow {
         self.open_menu(items, pos);
     }
 
-    /// Background menu inside the Trash: empty it (confirmed), sort,
-    /// refresh. No creation/paste — the Trash is not a folder to write
-    /// into.
     pub fn trash_background_menu(&mut self, pos: (f32, f32), has_entries: bool) {
         let count = self.active_tab().map(|tab| tab.shown.len()).unwrap_or(0);
         let mut items = vec![
@@ -1671,7 +1634,6 @@ impl FilesWindow {
         self.menu_popup_active = active;
     }
 
-    /// Closes the menu (compositor dismissed the popup).
     pub fn close_menu(&mut self) {
         self.menu = None;
         self.popup_pressed = None;
@@ -1679,8 +1641,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Right-click on a sidebar bookmark row: open it or remove the
-    /// bookmark (libglint `ContextMenu` popup via `open_menu`).
     pub fn sidebar_bookmark_menu(&mut self, pos: (f32, f32), path: &Path) {
         self.sidebar_menu_path = Some(path.to_path_buf());
         let label = self
@@ -1703,7 +1663,6 @@ impl FilesWindow {
         self.open_menu(items, pos);
     }
 
-    /// Right-click on the sidebar Trash row: open it or empty it.
     pub fn sidebar_trash_menu(&mut self, pos: (f32, f32)) {
         self.sidebar_menu_path = Some(self.trash_files.clone());
         let empty = ops::trash_count();
@@ -1733,8 +1692,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Popup scale matching the window's paint scale (without the
-    /// narrow-window cap, which does not apply to a popup surface).
     pub fn popup_scale(&self, look: &LookConfig) -> f32 {
         (look.dp(100.) / 100.).clamp(0.7, 1.5)
     }
@@ -1754,7 +1711,6 @@ impl FilesWindow {
         }
     }
 
-    /// libglint entries for the current menu (ids are row indices).
     pub fn popup_entries(&self) -> Vec<glint::menu::MenuEntry> {
         let Some(menu) = &self.menu else {
             return Vec::new();
@@ -1776,8 +1732,6 @@ impl FilesWindow {
         entries
     }
 
-    /// (anchor, size) for creating the native popup surface, if a
-    /// menu is open.
     pub fn popup_margin(&self, look: &LookConfig) -> f32 {
         POPUP_MARGIN * self.popup_scale(look)
     }
@@ -1787,9 +1741,7 @@ impl FilesWindow {
         let entries = self.popup_entries();
         let probe = glint::context_menu::ContextMenu::new(entries);
         let (w, h) = probe.measure(self.popup_scale(look), &self.popup_metrics());
-        // Inset the card inside a larger surface so its shadow,
-        // and the rounded corners it falls off, are not clipped
-        // square by the surface edge.
+
         let m = POPUP_MARGIN * self.popup_scale(look);
         Some(((menu.x, menu.y), (w + 2.0 * m, h + 2.0 * m)))
     }
@@ -1799,7 +1751,6 @@ impl FilesWindow {
         self.popup_menu = Some(glint::context_menu::ContextMenu::new(entries));
     }
 
-    /// Entry index -> menu row index (entries insert separators).
     fn popup_row_for_entry(&self, entry_index: usize) -> Option<usize> {
         let menu = self.menu.as_ref()?;
         let mut entry = 0usize;
@@ -1816,7 +1767,6 @@ impl FilesWindow {
         None
     }
 
-    /// Menu row -> entry index.
     fn popup_entry_for_row(&self, row_index: usize) -> Option<usize> {
         let menu = self.menu.as_ref()?;
         let mut entry = 0usize;
@@ -1833,8 +1783,6 @@ impl FilesWindow {
         None
     }
 
-    /// Paints the popup menu scene at its measured size (popup-surface
-    /// coordinates, origin top-left). Drives the enter tween.
     pub fn popup_scene(
         &mut self,
         theme: &ThemePalette,
@@ -1849,9 +1797,7 @@ impl FilesWindow {
         }
         let scale = self.popup_scale(look);
         let metrics = self.popup_metrics();
-        // Focus/hover mirror the window menu state (keyboard nav in
-        // the main window drives `menu.focus`) — resolved before the
-        // popup borrow below.
+
         let focus_entry = self
             .menu
             .as_ref()
@@ -1883,12 +1829,10 @@ impl FilesWindow {
         Some(scene)
     }
 
-    /// True while the popup enter tween is still running.
     pub fn popup_animating(&self) -> bool {
         self.popup_menu.as_ref().is_some_and(|m| m.is_animating())
     }
 
-    /// Pointer input on the native popup surface (popup coordinates).
     pub fn handle_popup_pointer(
         &mut self,
         kind: &PointerEventKind,
@@ -2008,8 +1952,7 @@ impl FilesWindow {
             }
             MenuAction::Rename => self.start_rename(),
             MenuAction::CopyPath => {
-                // In the Trash the useful path is the original one the
-                // item restores to, not its payload bookkeeping path.
+
                 let paths = if self.in_trash_view() {
                     self.selected_trash_records()
                         .iter()
@@ -2149,9 +2092,7 @@ impl FilesWindow {
             MenuAction::Properties => self.open_properties(),
             MenuAction::Trash => self.trash_selection(),
             MenuAction::DeleteForever => {
-                // Menu clicks inside the Trash (and every root-mode
-                // delete) confirm first; keyboard Shift+Delete in a
-                // normal folder deletes immediately.
+
                 if self.in_trash_view() {
                     self.confirm_delete_selection();
                 } else {

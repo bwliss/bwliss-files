@@ -217,7 +217,7 @@ impl FilesWindow {
         });
         let section_revealed: [bool; 4] =
             std::array::from_fn(|index| self.sections_open[index].eased() > 0.01);
-        // Probe the active row target so the gliding pill sits behind rows.
+
         let top = sheet.y + dp(6.0) - self.sidebar_scroll;
         let mut active_target: Option<(f32, f32)> = None;
         let mut probe_y = top;

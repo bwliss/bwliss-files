@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow rename, path editing, scroll/zoom and keyboard handling.
+//! FilesWindow rename, path editing, scroll/zoom and keyboard.
 
 use super::*;
 
@@ -1117,7 +1117,7 @@ impl FilesWindow {
             }
             Keysym::Delete => {
                 if edit.sel_start.take().is_some() {
-                    // selection is replaced by typing; Delete just clears the selection
+
                 } else if edit.cursor < edit.text.len() {
                     let mut next = edit.cursor + 1;
                     while next < edit.text.len() && !edit.text.is_char_boundary(next) {

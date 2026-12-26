@@ -14,8 +14,7 @@ impl FilesWindow {
         let Some(path) = self.tabs.get(index).map(|tab| tab.path().to_path_buf()) else {
             return;
         };
-        // Folder previews carry a count that changes when files are created,
-        // moved or trashed, so refresh them whenever a listing is reloaded.
+
         self.preview.subject = None;
         self.preview.wanted = None;
         self.preview.pending = None;
@@ -28,8 +27,7 @@ impl FilesWindow {
         tab.pending = Some(atomical::io_pool().submit_result(move || ops::load_folder_worker(&path)));
         tab.loading_since = Some(Instant::now());
         tab.error = None;
-        // In an administrator instance every tab is admin from the start;
-        // the load result confirms it (its worker runs as root too).
+
         tab.as_admin = self.admin;
         tab.soft_reload = !fresh;
         if fresh {
@@ -527,8 +525,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Removes a bookmark (sidebar right-click): drops it from the
-    /// list and from both GTK bookmark files.
     pub fn remove_bookmark(&mut self, path: &Path) {
         let Some(pos) = self.bookmarks.iter().position(|(_, p)| p == path) else {
             return;
@@ -539,7 +535,6 @@ impl FilesWindow {
         self.dirty = true;
     }
 
-    /// Rebuilds the sidebar Trash label with the live item count.
     pub fn refresh_trash_label(&mut self) {
         let count = ops::trash_count();
         let label = if count > 0 {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FilesWindow interaction: navigation, tabs, selection and file actions.
+//! FilesWindow interaction: navigation, tabs, selection and file.
 
 use super::*;
 
