@@ -399,8 +399,8 @@ impl FilesWindow {
                     } else {
                         self.navigate(original, out);
                     }
-                } else if self.chooser {
-                    *out = Outcome::Choose(original);
+                } else if self.is_chooser() {
+                    *out = Outcome::Choose(vec![original]);
                 } else {
                     *out = Outcome::Open(vec![original]);
                 }
@@ -1361,7 +1361,7 @@ impl FilesWindow {
                 "Ctrl+Shift+N",
                 MenuAction::NewFolder,
             )
-            .disabled(self.chooser),
+            .disabled(self.chooser.as_ref().is_some_and(|c| !c.is_save() && !c.is_directory())),
             MenuItem::action("Paste", "content_paste", "Ctrl+V", MenuAction::Paste),
             MenuItem::action("Select all", "select_all", "Ctrl+A", MenuAction::SelectAll)
                 .disabled(!has_entries),
@@ -1496,7 +1496,7 @@ impl FilesWindow {
                 "Ctrl+Shift+N",
                 MenuAction::NewFolder,
             )
-            .disabled(self.chooser),
+            .disabled(self.chooser.as_ref().is_some_and(|c| !c.is_save() && !c.is_directory())),
             MenuItem::action("Paste", "content_paste", "Ctrl+V", MenuAction::Paste),
             MenuItem::action("Select all", "select_all", "Ctrl+A", MenuAction::SelectAll)
                 .disabled(!has_entries),
@@ -2122,7 +2122,7 @@ impl FilesWindow {
 
     pub fn write_clipboard_text(&self, text: &str) -> bool {
         let text = text.to_owned();
-        std::thread::spawn(move || {
+        atomical::io_pool().submit(move || {
             let Ok(mut child) = ProcessCommand::new("wl-copy")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())

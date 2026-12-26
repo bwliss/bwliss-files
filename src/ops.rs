@@ -2687,25 +2687,23 @@ pub fn write_system_clipboard(paths: &[PathBuf], cut: bool) {
         .collect::<Vec<_>>()
         .join("\r\n");
     let text = if cut { uri_list } else { uri_list.clone() };
-    let _ = std::thread::Builder::new()
-        .name("files-clipboard".into())
-        .spawn(move || {
-            let Ok(mut child) = Command::new("wl-copy")
-                .arg("--type")
-                .arg("text/uri-list")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
-                return;
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            let _ = child.wait();
-        });
+    atomical::io_pool().submit(move || {
+        let Ok(mut child) = Command::new("wl-copy")
+            .arg("--type")
+            .arg("text/uri-list")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+    });
 }
 
 pub fn read_system_clipboard() -> Vec<PathBuf> {

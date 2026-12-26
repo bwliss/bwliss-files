@@ -194,8 +194,14 @@ impl FilesWindow {
 
     pub fn refilter_active(&mut self) {
         let prefs = self.prefs.clone();
+        let filter = self
+            .chooser
+            .as_ref()
+            .and_then(|c| c.current_filter())
+            .cloned();
+        let dirs_only = self.chooser.as_ref().is_some_and(|c| c.is_directory());
         if let Some(tab) = self.active_tab_mut() {
-            apply_filter(tab, &prefs);
+            apply_filter_with_chooser(tab, &prefs, filter.as_ref(), dirs_only);
         }
         self.dirty = true;
     }
@@ -397,6 +403,67 @@ impl FilesWindow {
         let ctrl = modifiers.ctrl;
         let shift = modifiers.shift;
         let alt = modifiers.alt;
+        if self.chooser_name_focused
+            && self.dialog.is_none()
+            && self.bar_edit.is_none()
+            && self.rename.is_none()
+        {
+            match event.keysym {
+                Keysym::Escape => {
+                    if self.chooser_filter_open {
+                        self.chooser_filter_open = false;
+                    } else {
+                        self.chooser_name_focused = false;
+                    }
+                    self.dirty = true;
+                    return;
+                }
+                Keysym::Return | Keysym::KP_Enter => {
+                    self.confirm_chooser_accept(out);
+                    return;
+                }
+                _ => {
+                    let key = match event.keysym {
+                        Keysym::BackSpace => Some(glint::text_input::TextInputKey::Backspace),
+                        Keysym::Delete => Some(glint::text_input::TextInputKey::Delete),
+                        Keysym::Left => Some(glint::text_input::TextInputKey::Left),
+                        Keysym::Right => Some(glint::text_input::TextInputKey::Right),
+                        Keysym::Home => Some(glint::text_input::TextInputKey::Home),
+                        Keysym::End => Some(glint::text_input::TextInputKey::End),
+                        _ if !alt => event
+                            .utf8
+                            .as_deref()
+                            .filter(|t| !t.is_empty() && (ctrl || !t.chars().any(char::is_control)))
+                            .map(|t| glint::text_input::TextInputKey::Insert(t.to_owned())),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        let within_limit = ctrl
+                            || !matches!(key, glint::text_input::TextInputKey::Insert(_))
+                            || self.chooser_name.len() + key_text_len(&key) <= 255;
+                        if within_limit {
+                            let mut edit = glint::text_input::TextEdit::from_parts(
+                                self.chooser_name.clone(),
+                                self.chooser_name_cursor.min(self.chooser_name.len()),
+                                self.chooser_name_anchor.min(self.chooser_name.len()),
+                            );
+                            let outcome = edit.apply_key(&key, shift, ctrl);
+                            if outcome.handled {
+                                let (t, c, a) = edit.into_parts();
+                                self.chooser_name = t;
+                                self.chooser_name_cursor = c;
+                                self.chooser_name_anchor = a;
+                                self.caret_elapsed = 0.0;
+                                self.dirty = true;
+                                return;
+                            }
+                        } else {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         if self.dialog.is_some() {
             enum DialogAct {
                 None,
@@ -699,12 +766,15 @@ impl FilesWindow {
                     self.band = None;
                     return;
                 }
-                if self.active_tab().is_some_and(|tab| !tab.query.is_empty()) {
+                if self.chooser_filter_open {
+                    self.chooser_filter_open = false;
+                    self.dirty = true;
+                } else if self.active_tab().is_some_and(|tab| !tab.query.is_empty()) {
                     if let Some(tab) = self.active_tab_mut() {
                         tab.query.clear();
                     }
                     self.refilter_active();
-                } else if self.chooser {
+                } else if self.is_chooser() {
                     *out = Outcome::Close;
                 } else if self
                     .active_tab()
@@ -819,7 +889,7 @@ impl FilesWindow {
                 self.move_cursor(-page, shift, ctrl);
             }
             Keysym::Return | Keysym::KP_Enter => {
-                if self.chooser {
+                if self.is_chooser() {
                     if let Some(index) = self
                         .active_tab()
                         .and_then(|tab| tab.focus.or_else(|| tab.selected.iter().next().copied()))
@@ -831,17 +901,17 @@ impl FilesWindow {
                                 self.active_tab().and_then(|tab| tab.entries.get(entry))
                             })
                             .is_some_and(|entry| entry.folder);
-                        if is_folder {
+                        if is_folder && !self.chooser.as_ref().is_some_and(|c| c.is_directory()) {
                             if ctrl {
                                 self.open_selection(true, out);
                             } else {
                                 self.open_index(index, false, out);
                             }
                         } else {
-                            self.open_index(index, false, out);
+                            self.confirm_chooser_accept(out);
                         }
-                    } else if !self.current_path().as_os_str().is_empty() {
-                        *out = Outcome::Choose(self.current_path());
+                    } else {
+                        self.confirm_chooser_accept(out);
                     }
                 } else {
                     self.open_selection(ctrl, out);

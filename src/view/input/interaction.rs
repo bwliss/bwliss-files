@@ -195,13 +195,10 @@ impl FilesWindow {
                                 self.preview.wanted = None;
                                 self.dirty = true;
                             } else {
-                                let (tx, rx) = mpsc::channel();
                                 let thread_path = path.clone();
-                                thread::spawn(move || {
-                                    let data = ops::load_preview(&thread_path, is_dir);
-                                    let _ = tx.send(data);
-                                });
-                                self.preview.pending = Some(rx);
+                                self.preview.pending = Some(atomical::io_pool().submit_result(move || {
+                                    ops::load_preview(&thread_path, is_dir)
+                                }));
                                 self.preview.pending_for = Some(path);
                                 self.preview.wanted = None;
                             }
@@ -227,6 +224,14 @@ impl FilesWindow {
             }
             DialogChoice::Conflict(resolution) => self.resolve_conflict(resolution),
             DialogChoice::DeleteForever => self.resolve_delete_forever(),
+            DialogChoice::ConfirmOverwrite => {
+                if let Some(dialog) = self.dialog.take() {
+                    self.dialog_closing = Some(dialog);
+                }
+                if let Some(path) = self.pending_overwrite.take() {
+                    *out = Outcome::Choose(vec![path]);
+                }
+            }
             DialogChoice::OpenWith => {
                 let Some(data) = self
                     .dialog
@@ -304,6 +309,13 @@ impl FilesWindow {
         let mut any_loading = false;
         for index in 0..self.tabs.len() {
             if poll_tab(&mut self.tabs[index], &prefs) {
+                if let Some(cfg) = self.chooser.as_ref() {
+                    let filter = cfg.current_filter();
+                    let dirs_only = cfg.is_directory();
+                    if filter.is_some() || dirs_only {
+                        apply_filter_with_chooser(&mut self.tabs[index], &prefs, filter, dirs_only);
+                    }
+                }
                 self.dirty = true;
                 if index == self.active {
                     animating = true;
@@ -319,7 +331,7 @@ impl FilesWindow {
             animating = true;
         }
         // Caret blink timer for active text fields.
-        if self.bar_edit.is_some() || self.rename.is_some() {
+        if self.bar_edit.is_some() || self.rename.is_some() || self.chooser_name_focused {
             let prev = widgets::caret_blink_visible(self.caret_elapsed);
             self.caret_elapsed += dt;
             if widgets::caret_blink_visible(self.caret_elapsed) != prev {
@@ -1399,19 +1411,155 @@ impl FilesWindow {
             }
             Hit::PreviewProperties => self.open_properties(),
             Hit::ChooserCancel => *out = Outcome::Close,
-            Hit::ChooserFolder => *out = Outcome::Choose(self.current_path()),
-            Hit::ChooserAccept => {
-                let selected = self.selected_paths();
-                if selected.len() == 1 {
-                    *out = Outcome::Choose(selected[0].clone());
-                } else if selected.len() > 1 {
-                    *out = Outcome::Choose(selected[0].clone());
-                } else {
-                    *out = Outcome::Choose(self.current_path());
+            Hit::ChooserFolder => *out = Outcome::Choose(vec![self.current_path()]),
+            Hit::ChooserNameInput => {
+                self.chooser_name_focused = true;
+                self.chooser_filter_open = false;
+                self.caret_elapsed = 0.0;
+                self.dirty = true;
+            }
+            Hit::ChooserFilterButton => {
+                self.chooser_filter_open = !self.chooser_filter_open;
+                self.chooser_name_focused = false;
+                self.dirty = true;
+            }
+            Hit::ChooserFilterOption(idx) => {
+                if let Some(cfg) = self.chooser.as_mut() {
+                    if idx < cfg.filters.len() {
+                        cfg.active_filter = idx;
+                    }
+                }
+                self.chooser_filter_open = false;
+                self.refilter_active();
+            }
+            Hit::ChooserAccept => self.confirm_chooser_accept(out),
+            Hit::SidebarBackground | Hit::Background | Hit::DialogCard => {
+                if self.chooser_filter_open {
+                    self.chooser_filter_open = false;
+                    self.dirty = true;
+                }
+                if self.chooser_name_focused {
+                    self.chooser_name_focused = false;
+                    self.dirty = true;
                 }
             }
-            Hit::SidebarBackground | Hit::Background | Hit::DialogCard => {}
         }
+    }
+
+    pub fn is_chooser(&self) -> bool {
+        self.chooser.is_some()
+    }
+
+    pub fn confirm_chooser_accept(&mut self, out: &mut Outcome) {
+        let Some(cfg) = self.chooser.clone() else {
+            return;
+        };
+        self.chooser_filter_open = false;
+        let selected = self.selected_paths();
+        match cfg.mode {
+            crate::chooser::ChooserMode::SaveFile => {
+                let raw = self.chooser_name.trim();
+                if raw.is_empty() {
+                    self.chooser_name_focused = true;
+                    self.show_snackbar("Enter a file name to save".into(), None);
+                    return;
+                }
+                if raw.contains('/') || raw == "." || raw == ".." {
+                    self.show_snackbar("File name cannot contain '/'".into(), None);
+                    return;
+                }
+                let target = self.current_path().join(raw);
+                if target.exists() {
+                    self.open_confirm_overwrite_dialog(target);
+                } else {
+                    *out = Outcome::Choose(vec![target]);
+                }
+            }
+            crate::chooser::ChooserMode::SaveFiles => {
+                let dir = if selected.len() == 1 && selected[0].is_dir() {
+                    selected[0].clone()
+                } else {
+                    self.current_path()
+                };
+                if cfg.save_files.is_empty() {
+                    *out = Outcome::Choose(vec![dir]);
+                } else {
+                    let paths = cfg.save_files.iter().map(|n| dir.join(n)).collect();
+                    *out = Outcome::Choose(paths);
+                }
+            }
+            crate::chooser::ChooserMode::OpenDirectory => {
+                let dir = if selected.len() == 1 && selected[0].is_dir() {
+                    selected[0].clone()
+                } else {
+                    self.current_path()
+                };
+                *out = Outcome::Choose(vec![dir]);
+            }
+            crate::chooser::ChooserMode::OpenMultiple => {
+                let files: Vec<PathBuf> = selected
+                    .iter()
+                    .filter(|p| !p.is_dir())
+                    .cloned()
+                    .collect();
+                if !files.is_empty() {
+                    *out = Outcome::Choose(files);
+                } else if selected.len() == 1 && selected[0].is_dir() {
+                    self.navigate(selected[0].clone(), out);
+                } else if !selected.is_empty() {
+                    *out = Outcome::Choose(selected);
+                } else {
+                    *out = Outcome::Choose(vec![self.current_path()]);
+                }
+            }
+            crate::chooser::ChooserMode::OpenFile => {
+                if let Some(first) = selected.first() {
+                    if first.is_dir() {
+                        self.navigate(first.clone(), out);
+                    } else {
+                        *out = Outcome::Choose(vec![first.clone()]);
+                    }
+                } else {
+                    *out = Outcome::Choose(vec![self.current_path()]);
+                }
+            }
+        }
+    }
+
+    pub fn open_confirm_overwrite_dialog(&mut self, target: PathBuf) {
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.display().to_string());
+        self.pending_overwrite = Some(target);
+        self.dialog = Some(Dialog {
+            kind: DialogKind::ConfirmOverwrite,
+            title: "Replace existing file?".into(),
+            text: format!("“{name}” already exists in this folder. Replacing it will overwrite its contents."),
+            rows: Vec::new(),
+            open_with: None,
+            name_input: None,
+            delete_paths: Vec::new(),
+            delete_infos: Vec::new(),
+            empty_trash: false,
+            buttons: vec![
+                DialogButton {
+                    label: "Cancel".into(),
+                    choice: DialogChoice::Close,
+                    primary: true,
+                    danger: false,
+                },
+                DialogButton {
+                    label: "Replace".into(),
+                    choice: DialogChoice::ConfirmOverwrite,
+                    primary: false,
+                    danger: true,
+                },
+            ],
+        });
+        self.hover = None;
+        self.pressed = None;
+        self.dirty = true;
     }
 
     pub fn region_rect(&self, hit: &Hit) -> Option<Rect> {

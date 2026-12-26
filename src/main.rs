@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone Vulkan Files client.
 
+mod chooser;
 mod ops;
+mod portal;
 mod view;
 
 use bwliss_core::ipc::{self, Command, Server};
@@ -52,8 +54,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command as ProcessCommand, ExitCode, Stdio},
     ptr::NonNull,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
+    sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 use view::{FilesWindow, Outcome, TransferKind};
@@ -74,7 +75,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Files: {err}");
+            atomical::log_error!("files: {err}");
             ExitCode::FAILURE
         }
     }
@@ -82,17 +83,44 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut chooser_mode = false;
+    let mut chooser_cfg = chooser::ChooserConfig::default();
     let mut admin_mode = false;
     let mut preload_mode = false;
     let mut folder_arg: Option<std::ffi::OsString> = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            println!("usage: bwliss-files [--chooser] [--admin|--root] [--preload] [directory]");
+            println!(
+                "usage: bwliss-files [--chooser] [--save|--save-files|--directory|--multiple] \
+                 [--title TITLE] [--accept-label LABEL] [--current-name NAME] [--filter 'Label|*.ext;...'] \
+                 [--json] [--portal-serve|--portal|--portal-off] [--admin|--root] [--preload] [directory]"
+            );
             return Ok(());
         }
         if arg == "--version" || arg == "-V" {
             println!("bwliss-files {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        if arg == "--portal-serve" {
+            return portal::serve_portal();
+        }
+        if arg == "--portal" || arg == "--portal-install" {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or("HOME is unset")?;
+            let exe = std::env::current_exe()?;
+            let created = portal::install_portal_in(&home, &exe)?;
+            for p in &created {
+                atomical::log_prod!("portal: installed {}", p.display());
+            }
+            return Ok(());
+        }
+        if arg == "--portal-off" || arg == "--portal-uninstall" {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or("HOME is unset")?;
+            portal::uninstall_portal_in(&home)?;
+            atomical::log_prod!("portal: uninstalled Bwliss FileChooser portal registration");
             return Ok(());
         }
         if arg == "--preload" || arg == "--hidden" {
@@ -110,6 +138,72 @@ fn run() -> Result<(), Box<dyn Error>> {
             chooser_mode = true;
             continue;
         }
+        if arg == "--multiple" {
+            chooser_mode = true;
+            if chooser_cfg.mode == chooser::ChooserMode::OpenFile {
+                chooser_cfg.mode = chooser::ChooserMode::OpenMultiple;
+            }
+            continue;
+        }
+        if arg == "--directory" {
+            chooser_mode = true;
+            chooser_cfg.mode = chooser::ChooserMode::OpenDirectory;
+            continue;
+        }
+        if arg == "--save" {
+            chooser_mode = true;
+            chooser_cfg.mode = chooser::ChooserMode::SaveFile;
+            continue;
+        }
+        if arg == "--save-files" {
+            chooser_mode = true;
+            chooser_cfg.mode = chooser::ChooserMode::SaveFiles;
+            continue;
+        }
+        if arg == "--json" {
+            chooser_cfg.json_output = true;
+            continue;
+        }
+        if arg == "--title" {
+            let Some(val) = args.next() else {
+                return Err("--title requires a value".into());
+            };
+            chooser_cfg.title = Some(val.to_string_lossy().into_owned());
+            continue;
+        }
+        if arg == "--accept-label" {
+            let Some(val) = args.next() else {
+                return Err("--accept-label requires a value".into());
+            };
+            chooser_cfg.accept_label = Some(val.to_string_lossy().into_owned());
+            continue;
+        }
+        if arg == "--current-name" {
+            let Some(val) = args.next() else {
+                return Err("--current-name requires a value".into());
+            };
+            chooser_mode = true;
+            chooser_cfg.current_name = val.to_string_lossy().into_owned();
+            continue;
+        }
+        if arg == "--save-name" {
+            let Some(val) = args.next() else {
+                return Err("--save-name requires a value".into());
+            };
+            chooser_mode = true;
+            chooser_cfg.save_files.push(val.to_string_lossy().into_owned());
+            continue;
+        }
+        if arg == "--filter" {
+            let Some(val) = args.next() else {
+                return Err("--filter requires a value".into());
+            };
+            chooser_mode = true;
+            if let Some(f) = chooser::ChooserFilter::parse_cli(&val.to_string_lossy()) {
+                chooser_cfg.filters.push(f);
+            }
+            continue;
+        }
         if arg == "--admin" || arg == "--root" {
             admin_mode = true;
             continue;
@@ -125,12 +219,34 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 continue;
             }
+            if let Some(v) = text.strip_prefix("--title=") {
+                chooser_cfg.title = Some(v.to_owned());
+                continue;
+            }
+            if let Some(v) = text.strip_prefix("--accept-label=") {
+                chooser_cfg.accept_label = Some(v.to_owned());
+                continue;
+            }
+            if let Some(v) = text.strip_prefix("--current-name=") {
+                chooser_mode = true;
+                chooser_cfg.current_name = v.to_owned();
+                continue;
+            }
+            if let Some(v) = text.strip_prefix("--filter=") {
+                chooser_mode = true;
+                if let Some(f) = chooser::ChooserFilter::parse_cli(v) {
+                    chooser_cfg.filters.push(f);
+                }
+                continue;
+            }
         }
         if folder_arg.is_some() {
             return Err("expected at most one directory".into());
         }
         folder_arg = Some(arg);
     }
+    chooser_cfg.ensure_all_files_fallback();
+    let chooser_config = chooser_mode.then_some(chooser_cfg);
     // Administrator mode: `--admin` from a normal process re-executes this
     // binary through pkexec (polkit prompt only, no terminal password);
     // the elevated child — or any process already running as root — opens
@@ -215,7 +331,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         initial_folder: folder,
         launched_children: Vec::new(),
         modifiers: Modifiers::default(),
-        chooser_mode,
+        chooser_config,
         admin: admin_mode,
         chooser_result: None,
         animating: true,
@@ -229,12 +345,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let mut event_loop = EventLoop::try_new()?;
     WaylandSource::new(conn, queue).insert(event_loop.handle())?;
-    let mut checked = Instant::now();
-    let mut last_tick = Instant::now();
-    let mut next_frame = Instant::now();
-    let frame_interval = Duration::from_millis(16);
+    let mut prefs_timer = atomical::PeriodicTimer::every(Duration::from_millis(350));
+    let mut pacer = atomical::FramePacer::new(Duration::from_millis(16));
     while preload_waiting || app.files.is_some() {
-        let now = Instant::now();
         // A dirty window means input just started a transition while the
         // loop was idle; schedule the next frame instead of waiting the
         // full 50 ms idle sleep, so click-triggered animations start on
@@ -242,12 +355,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         let active = app.animating || app.files.as_ref().is_some_and(|f| f.dirty);
         let wait = if preload_waiting && app.files.is_none() {
             Duration::from_millis(80)
-        } else if active {
-            next_frame
-                .saturating_duration_since(now)
-                .max(Duration::from_millis(1))
         } else {
-            Duration::from_millis(50)
+            pacer.next_wait(active, Duration::from_millis(50))
         };
         event_loop.dispatch(Some(wait), &mut app)?;
         if let Some(ipc) = &ipc {
@@ -276,8 +385,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if preload_waiting && app.files.is_none() {
             continue;
         }
-        if checked.elapsed() >= Duration::from_millis(350) {
-            checked = Instant::now();
+        if prefs_timer.poll() {
             let theme = app.theme.refresh();
             let prefs_disk = Preferences::load().unwrap_or_default();
             let mut look = LookConfig::load_with_extra(&prefs_disk.extra);
@@ -311,17 +419,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         app.launched_children
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-        let now = Instant::now();
-        if now >= next_frame {
-            let dt = (now - last_tick).as_secs_f32().clamp(0.0001, 0.033);
-            last_tick = now;
+        if let Some(dt) = pacer.step_dt(0.033) {
             app.animating = app.files_tick(dt);
-            next_frame = Instant::now() + frame_interval;
         }
     }
-    if let Some(path) = app.chooser_result {
-        println!("{}", path.display());
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+    if let (Some(cfg), Some(paths)) = (app.chooser_config.as_ref(), app.chooser_result.as_ref()) {
+        let out = cfg.format_output(paths);
+        if !out.is_empty() {
+            println!("{out}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
     }
     Ok(())
 }
@@ -533,11 +640,11 @@ struct App {
     initial_folder: Option<PathBuf>,
     launched_children: Vec<Child>,
     modifiers: Modifiers,
-    chooser_mode: bool,
+    chooser_config: Option<chooser::ChooserConfig>,
     /// Administrator instance (effective uid 0): own window, no IPC
     /// singleton join, root signalling in title and chrome.
     admin: bool,
-    chooser_result: Option<PathBuf>,
+    chooser_result: Option<Vec<PathBuf>>,
     animating: bool,
 }
 
@@ -581,7 +688,7 @@ impl App {
         let positioner = match XdgPositioner::new(&self.xdg_shell) {
             Ok(positioner) => positioner,
             Err(err) => {
-                eprintln!("Files: popup positioner: {err}");
+                atomical::log_warn_ii!("files: popup positioner: {err}");
                 return;
             }
         };
@@ -620,7 +727,7 @@ impl App {
                 }
             }
             Err(err) => {
-                eprintln!("Files: popup create failed ({err}); using in-window menu");
+                atomical::log_warn_ii!("files: popup create failed ({err}); using in-window menu");
             }
         }
     }
@@ -661,10 +768,10 @@ impl App {
                         scale,
                     ) {
                         Ok(target) => popup.target = Some(target),
-                        Err(err) => eprintln!("Files: popup target: {err}"),
+                        Err(err) => atomical::log_error!("files: popup target: {err}"),
                     }
                 }
-                Err(err) => eprintln!("Files: popup surface: {err}"),
+                Err(err) => atomical::log_error!("files: popup surface: {err}"),
             }
         }
         let mut want_more = animating;
@@ -680,7 +787,7 @@ impl App {
             match self.renderer.render(target, &scene) {
                 Ok(RenderOutcome::Presented) => {}
                 Ok(RenderOutcome::Deferred) => want_more = true,
-                Err(err) => eprintln!("Files: popup render: {err}"),
+                Err(err) => atomical::log_error!("files: popup render: {err}"),
             }
         }
         self.menu_popup = Some(popup);
@@ -707,7 +814,7 @@ impl App {
             Ok(RenderOutcome::Deferred) => {
                 let _ = self.renderer.render(&mut target, &scene);
             }
-            Err(err) => eprintln!("Files: drag icon render: {err}"),
+            Err(err) => atomical::log_warn_i!("files: drag icon render: {err}"),
         }
         Some((surface, target))
     }
@@ -1310,20 +1417,17 @@ impl DataDeviceHandler for App {
         let move_mode = selected == DndAction::Move;
         match offer.receive(mime) {
             Ok(pipe) => {
-                let (tx, rx) = mpsc::channel();
-                let _ = thread::Builder::new()
-                    .name("bwliss-files-drop".into())
-                    .spawn(move || {
-                        let fd: std::os::fd::OwnedFd = pipe.into();
-                        let mut file = std::fs::File::from(fd);
-                        let mut text = String::new();
-                        let _ = file.read_to_string(&mut text);
-                        let _ = tx.send(text);
-                    });
+                let rx = atomical::io_pool().submit_result(move || {
+                    let fd: std::os::fd::OwnedFd = pipe.into();
+                    let mut file = std::fs::File::from(fd);
+                    let mut text = String::new();
+                    let _ = file.read_to_string(&mut text);
+                    text
+                });
                 self.dnd_pending_offer = Some(offer);
                 self.dnd_drop_rx = Some((rx, dest, move_mode));
             }
-            Err(err) => eprintln!("Files: drop receive failed: {err}"),
+            Err(err) => atomical::log_warn_i!("files: drop receive failed: {err}"),
         }
     }
 }

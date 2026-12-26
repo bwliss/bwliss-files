@@ -92,7 +92,11 @@ impl FilesWindow {
             0.0
         };
         let preview_w = if narrow { 0.0 } else { self.preview_w.max(0.0) };
-        let chooser_h = if self.chooser { dp(58.) } else { 0.0 };
+        let chooser_h = match self.chooser.as_ref() {
+            Some(cfg) if cfg.is_save_single() => dp(104.),
+            Some(_) => dp(62.),
+            None => 0.0,
+        };
         let content_x = if narrow { dp(12.) } else { dock_w.max(dp(12.)) };
         let content_right = w - dp(12.) - preview_w;
         // Administrator banner strip (root instance only), between the tab
@@ -535,7 +539,7 @@ impl FilesWindow {
             w: dp(28.),
             h: dp(28.),
         };
-        if self.chooser {
+        if self.is_chooser() {
             layout.select_folder = Some(new_tab_rect);
         }
         let new_tab_hit = Hit::NewTab;
@@ -1270,85 +1274,460 @@ impl FilesWindow {
             }
         }
 
-        // Chooser action bar.
-        if self.chooser && !drawer_overlay {
-            let bar = Rect {
-                x: dp(12.),
-                y: h - chooser_h - dp(2.),
-                w: (w - dp(24.)).max(dp(80.)),
-                h: (chooser_h - dp(8.)).max(dp(40.)),
-            };
-            layout.chooser_rect = bar;
-            rounded(&mut scene, bar, rad(22.), high_fill);
-            regions.push((bar, Hit::DialogCard));
-            let selection = self.selected_paths();
-            let left_text = if selection.len() == 1 {
-                format!("Selected: {}", path_title(&selection[0], &self.home))
-            } else if selection.len() > 1 {
-                format!("{} items selected", selection.len())
-            } else {
-                format!("Folder: {}", path_title(&self.current_path(), &self.home))
-            };
-            let cancel_w = dp(76.);
-            let folder_w = dp(126.);
-            let accept_w = dp(72.);
-            let gap = dp(8.);
-            let accept_rect = Rect {
-                x: bar.right() - dp(12.) - accept_w,
-                y: bar.cy() - dp(16.),
-                w: accept_w,
-                h: dp(32.),
-            };
-            let folder_rect = Rect {
-                x: accept_rect.x - gap - folder_w,
-                y: accept_rect.y,
-                w: folder_w,
-                h: dp(32.),
-            };
-            let cancel_rect = Rect {
-                x: folder_rect.x - gap - cancel_w,
-                y: accept_rect.y,
-                w: cancel_w,
-                h: dp(32.),
-            };
-            layout.select_file = Some(accept_rect);
-            label(
-                &mut scene,
-                bar.x + dp(18.),
-                bar.cy(),
-                &left_text,
-                (cancel_rect.x - bar.x - dp(28.)).max(dp(20.)),
-                ink,
-                TypeRole::LabelLarge,
-            );
-            for (rect, hit, text, primary) in [
-                (cancel_rect, Hit::ChooserCancel, "Cancel", false),
-                (folder_rect, Hit::ChooserFolder, "Select folder", false),
-                (accept_rect, Hit::ChooserAccept, "Open", true),
-            ] {
-                if primary {
-                    rounded(&mut scene, rect, look.pill(rect.h), accent_container);
-                }
-                let ht = av(hover_anim, &hit);
-                if ht > 0.01 {
-                    rounded(
+        // Lively Material 3 Chooser action bar (open, multi-open, directory, save, save-files).
+        if let Some(cfg) = self.chooser.clone() {
+            if !drawer_overlay {
+                let bar = Rect {
+                    x: dp(12.),
+                    y: h - chooser_h - dp(2.),
+                    w: (w - dp(24.)).max(dp(120.)),
+                    h: (chooser_h - dp(8.)).max(dp(44.)),
+                };
+                layout.chooser_rect = bar;
+                scene.outlined_round_rect(
+                    bar.x,
+                    bar.y,
+                    bar.w,
+                    bar.h,
+                    rad(20.),
+                    1.0,
+                    high_fill,
+                    with_alpha(outline, 0.4),
+                );
+                regions.push((bar, Hit::DialogCard));
+
+                let gap = dp(8.);
+                let btn_h = dp(34.);
+                let save_single = cfg.is_save_single();
+                let action_row_cy = if save_single {
+                    bar.bottom() - dp(24.)
+                } else {
+                    bar.cy()
+                };
+
+                // Top row in SaveFile mode: Material 3 outlined filename input + overwrite warning chip.
+                if save_single {
+                    let input_h = dp(34.);
+                    let input_y = bar.y + dp(10.);
+                    let label_w = dp(64.);
+                    label(
                         &mut scene,
-                        rect,
-                        look.pill(rect.h),
-                        with_alpha(highest, 0.7 * ht),
+                        bar.x + dp(16.),
+                        input_y + input_h * 0.5,
+                        "Name",
+                        label_w,
+                        dim,
+                        TypeRole::LabelLarge,
                     );
+                    let candidate_exists = !self.chooser_name.trim().is_empty()
+                        && self.current_path().join(self.chooser_name.trim()).exists();
+                    let warn_w = if candidate_exists { dp(138.) } else { 0.0 };
+                    let input_x = bar.x + dp(16.) + label_w;
+                    let input_w = (bar.right() - dp(14.) - input_x - warn_w - if warn_w > 0.0 { gap } else { 0.0 }).max(dp(90.));
+                    let input_rect = Rect {
+                        x: input_x,
+                        y: input_y,
+                        w: input_w,
+                        h: input_h,
+                    };
+                    let focused = self.chooser_name_focused;
+                    scene.outlined_round_rect(
+                        input_rect.x,
+                        input_rect.y,
+                        input_rect.w,
+                        input_rect.h,
+                        rad(10.),
+                        if focused { 1.8 } else { 1.0 },
+                        with_alpha(lowest, 0.96),
+                        if focused {
+                            accent
+                        } else {
+                            with_alpha(outline, 0.6)
+                        },
+                    );
+                    let font_sz = role_size(look, TypeRole::BodyMedium);
+                    let tx = input_rect.x + dp(12.);
+                    let avail = (input_rect.w - dp(24.)).max(dp(16.));
+                    if self.chooser_name.is_empty() {
+                        label(
+                            &mut scene,
+                            tx,
+                            input_rect.cy(),
+                            "Enter file name…",
+                            avail,
+                            with_alpha(dim, 0.55),
+                            TypeRole::BodyMedium,
+                        );
+                    } else {
+                        // Selection highlight when anchor != cursor
+                        let a = self.chooser_name_anchor.min(self.chooser_name.len());
+                        let c = self.chooser_name_cursor.min(self.chooser_name.len());
+                        let body_w = role_weight(TypeRole::BodyMedium);
+                        if focused && a != c {
+                            let (lo, hi) = if a < c { (a, c) } else { (c, a) };
+                            let x0 = tx
+                                + glint::desktop_widgets::text_width(
+                                    &self.chooser_name[..lo],
+                                    font_sz,
+                                    body_w,
+                                );
+                            let x1 = (tx
+                                + glint::desktop_widgets::text_width(
+                                    &self.chooser_name[..hi],
+                                    font_sz,
+                                    body_w,
+                                ))
+                            .min(input_rect.right() - dp(8.));
+                            rounded(
+                                &mut scene,
+                                Rect {
+                                    x: x0,
+                                    y: input_rect.y + dp(6.),
+                                    w: (x1 - x0).max(2.0),
+                                    h: input_rect.h - dp(12.),
+                                },
+                                4.0,
+                                with_alpha(accent, 0.25),
+                            );
+                        }
+                        label(
+                            &mut scene,
+                            tx,
+                            input_rect.cy(),
+                            &self.chooser_name,
+                            avail,
+                            ink,
+                            TypeRole::BodyMedium,
+                        );
+                    }
+                    if focused && widgets::caret_blink_visible(self.caret_elapsed) {
+                        let byte = self.chooser_name_cursor.min(self.chooser_name.len());
+                        let cx = (tx
+                            + glint::desktop_widgets::text_width(
+                                &self.chooser_name[..byte],
+                                font_sz,
+                                role_weight(TypeRole::BodyMedium),
+                            ))
+                        .min(input_rect.right() - dp(10.));
+                        let ch = input_rect.h * 0.54;
+                        scene.round_rect(
+                            cx,
+                            input_rect.cy() - ch * 0.5,
+                            1.8,
+                            ch,
+                            0.9,
+                            accent,
+                        );
+                    }
+                    regions.push((input_rect, Hit::ChooserNameInput));
+
+                    if candidate_exists {
+                        let wr = Rect {
+                            x: input_rect.right() + gap,
+                            y: input_rect.y + dp(3.),
+                            w: warn_w,
+                            h: input_h - dp(6.),
+                        };
+                        rounded(&mut scene, wr, look.pill(wr.h), with_alpha(error_container, 0.9));
+                        scene.text_anchored(
+                            wr.cx(),
+                            text_vcenter(wr.cy(), role_size(look, TypeRole::LabelSmall)),
+                            "Exists · will replace",
+                            role_size(look, TypeRole::LabelSmall),
+                            600,
+                            on_error_container,
+                            FontFamily::Sans,
+                            TextAnchor::Center,
+                        );
+                    }
                 }
-                scene.text_anchored(
-                    rect.cx(),
-                    text_vcenter(rect.cy(), role_size(look, TypeRole::LabelLarge)),
-                    text,
+
+                // Action buttons on the right of the action row
+                let accept_label = cfg.effective_accept_label();
+                let accept_w = (glint::desktop_widgets::text_width(
+                    accept_label,
                     role_size(look, TypeRole::LabelLarge),
                     role_weight(TypeRole::LabelLarge),
-                    if primary { on_accent_container } else { accent },
-                    FontFamily::Sans,
-                    TextAnchor::Center,
+                ) + dp(32.))
+                .max(dp(84.));
+                let cancel_w = dp(78.);
+                let show_folder_btn = !save_single && !cfg.is_directory();
+                let folder_w = if show_folder_btn { dp(124.) } else { 0.0 };
+                let has_filters = !cfg.filters.is_empty();
+                let filter_label = cfg
+                    .current_filter()
+                    .map(|f| f.label.as_str())
+                    .unwrap_or("All files");
+                let filter_w = if has_filters {
+                    (glint::desktop_widgets::text_width(
+                        filter_label,
+                        role_size(look, TypeRole::LabelMedium),
+                        role_weight(TypeRole::LabelMedium),
+                    ) + dp(38.))
+                    .clamp(dp(96.), dp(180.))
+                } else {
+                    0.0
+                };
+
+                let mut rx = bar.right() - dp(14.);
+                let accept_rect = Rect {
+                    x: rx - accept_w,
+                    y: action_row_cy - btn_h * 0.5,
+                    w: accept_w,
+                    h: btn_h,
+                };
+                rx = accept_rect.x - gap;
+                let folder_rect = if show_folder_btn {
+                    let r = Rect {
+                        x: rx - folder_w,
+                        y: accept_rect.y,
+                        w: folder_w,
+                        h: btn_h,
+                    };
+                    rx = r.x - gap;
+                    Some(r)
+                } else {
+                    None
+                };
+                let cancel_rect = Rect {
+                    x: rx - cancel_w,
+                    y: accept_rect.y,
+                    w: cancel_w,
+                    h: btn_h,
+                };
+                rx = cancel_rect.x - gap;
+                let filter_rect = if has_filters {
+                    let r = Rect {
+                        x: rx - filter_w,
+                        y: accept_rect.y,
+                        w: filter_w,
+                        h: btn_h,
+                    };
+                    rx = r.x - gap;
+                    Some(r)
+                } else {
+                    None
+                };
+                layout.select_file = Some(accept_rect);
+
+                // Left status pill: lively selection count or destination folder summary
+                let selection = self.selected_paths();
+                let left_text = if save_single {
+                    format!("In: {}", path_title(&self.current_path(), &self.home))
+                } else if cfg.mode == crate::chooser::ChooserMode::SaveFiles && !cfg.save_files.is_empty() {
+                    format!(
+                        "Save {} files into {}",
+                        cfg.save_files.len(),
+                        path_title(&self.current_path(), &self.home)
+                    )
+                } else if selection.len() == 1 {
+                    path_title(&selection[0], &self.home)
+                } else if selection.len() > 1 {
+                    format!("{} files selected", selection.len())
+                } else {
+                    format!("Folder: {}", path_title(&self.current_path(), &self.home))
+                };
+                let pill_avail = (rx - bar.x - dp(22.)).max(dp(24.));
+                let pill_text_w = glint::desktop_widgets::text_width(
+                    &left_text,
+                    role_size(look, TypeRole::LabelLarge),
+                    role_weight(TypeRole::LabelLarge),
+                ) + dp(26.);
+                let badge_rect = Rect {
+                    x: bar.x + dp(14.),
+                    y: action_row_cy - dp(14.),
+                    w: pill_text_w.min(pill_avail),
+                    h: dp(28.),
+                };
+                rounded(
+                    &mut scene,
+                    badge_rect,
+                    look.pill(badge_rect.h),
+                    with_alpha(
+                        if selection.is_empty() {
+                            highest
+                        } else {
+                            secondary_container
+                        },
+                        0.85,
+                    ),
                 );
-                regions.push((rect, hit));
+                label(
+                    &mut scene,
+                    badge_rect.x + dp(12.),
+                    badge_rect.cy(),
+                    &left_text,
+                    (badge_rect.w - dp(22.)).max(dp(12.)),
+                    ink,
+                    TypeRole::LabelLarge,
+                );
+
+                // Filter dropdown button
+                if let Some(fr) = filter_rect {
+                    let ht = av(hover_anim, &Hit::ChooserFilterButton);
+                    scene.outlined_round_rect(
+                        fr.x,
+                        fr.y,
+                        fr.w,
+                        fr.h,
+                        look.pill(fr.h),
+                        1.0,
+                        with_alpha(
+                            if self.chooser_filter_open {
+                                secondary_container
+                            } else {
+                                lowest
+                            },
+                            0.9,
+                        ),
+                        with_alpha(
+                            if self.chooser_filter_open {
+                                accent
+                            } else {
+                                outline
+                            },
+                            0.65,
+                        ),
+                    );
+                    if ht > 0.01 {
+                        rounded(&mut scene, fr, look.pill(fr.h), with_alpha(ink, 0.08 * ht));
+                    }
+                    label(
+                        &mut scene,
+                        fr.x + dp(12.),
+                        fr.cy(),
+                        filter_label,
+                        (fr.w - dp(32.)).max(dp(16.)),
+                        ink,
+                        TypeRole::LabelMedium,
+                    );
+                    icon(
+                        &mut scene,
+                        fr.right() - dp(14.),
+                        fr.cy(),
+                        if self.chooser_filter_open {
+                            "expand_less"
+                        } else {
+                            "expand_more"
+                        },
+                        dp(17.),
+                        dim,
+                    );
+                    regions.push((fr, Hit::ChooserFilterButton));
+
+                    // Floating Material 3 filter selector card directly above the filter button
+                    if self.chooser_filter_open {
+                        let row_h = dp(32.);
+                        let pad = dp(6.);
+                        let card_h = pad * 2.0 + cfg.filters.len() as f32 * row_h;
+                        let card_w = fr.w.max(dp(180.));
+                        let card_x = (fr.right() - card_w).max(dp(12.));
+                        let card_y = (fr.y - card_h - dp(6.)).max(top_h + dp(8.));
+                        let card = Rect {
+                            x: card_x,
+                            y: card_y,
+                            w: card_w,
+                            h: card_h,
+                        };
+                        scene.soft_shadow_round_rect(
+                            card.x,
+                            card.y + dp(3.),
+                            card.w,
+                            card.h,
+                            rad(14.),
+                            dp(12.),
+                            [0.0, 0.0, 0.0, 0.28],
+                        );
+                        scene.outlined_round_rect(
+                            card.x,
+                            card.y,
+                            card.w,
+                            card.h,
+                            rad(14.),
+                            1.0,
+                            high_fill,
+                            with_alpha(outline, 0.5),
+                        );
+                        regions.push((card, Hit::DialogCard));
+                        for (idx, filt) in cfg.filters.iter().enumerate() {
+                            let rr = Rect {
+                                x: card.x + pad,
+                                y: card.y + pad + idx as f32 * row_h,
+                                w: card.w - pad * 2.0,
+                                h: row_h,
+                            };
+                            let opt_hit = Hit::ChooserFilterOption(idx);
+                            let active = idx == cfg.active_filter;
+                            if active {
+                                rounded(
+                                    &mut scene,
+                                    rr,
+                                    rad(8.),
+                                    with_alpha(secondary_container, 0.9),
+                                );
+                            }
+                            let h_opt = av(hover_anim, &opt_hit);
+                            if h_opt > 0.01 {
+                                rounded(&mut scene, rr, rad(8.), with_alpha(ink, 0.09 * h_opt));
+                            }
+                            label(
+                                &mut scene,
+                                rr.x + dp(10.),
+                                rr.cy(),
+                                &filt.label,
+                                (rr.w - dp(32.)).max(dp(20.)),
+                                ink,
+                                TypeRole::LabelMedium,
+                            );
+                            if active {
+                                icon(
+                                    &mut scene,
+                                    rr.right() - dp(14.),
+                                    rr.cy(),
+                                    "check",
+                                    dp(16.),
+                                    accent,
+                                );
+                            }
+                            regions.push((rr, opt_hit));
+                        }
+                    }
+                }
+
+                // Cancel / Select folder / Primary accept buttons with spring press morph
+                let mut btns: Vec<(Rect, Hit, &str, bool)> =
+                    vec![(cancel_rect, Hit::ChooserCancel, "Cancel", false)];
+                if let Some(fr) = folder_rect {
+                    btns.push((fr, Hit::ChooserFolder, "Select folder", false));
+                }
+                btns.push((accept_rect, Hit::ChooserAccept, accept_label, true));
+                for (rect, hit, text, primary) in btns {
+                    let pt = av(press_anim, &hit);
+                    let ht = av(hover_anim, &hit);
+                    let r_btn = (look.pill(rect.h) * (1.0 - 0.35 * pt)).max(dp(8.));
+                    if primary {
+                        rounded(&mut scene, rect, r_btn, accent_container);
+                    }
+                    if ht > 0.01 {
+                        rounded(
+                            &mut scene,
+                            rect,
+                            r_btn,
+                            with_alpha(if primary { ink } else { highest }, 0.14 * ht),
+                        );
+                    }
+                    scene.text_anchored(
+                        rect.cx(),
+                        text_vcenter(rect.cy(), role_size(look, TypeRole::LabelLarge)),
+                        text,
+                        role_size(look, TypeRole::LabelLarge),
+                        role_weight(TypeRole::LabelLarge),
+                        if primary { on_accent_container } else { accent },
+                        FontFamily::Sans,
+                        TextAnchor::Center,
+                    );
+                    regions.push((rect, hit));
+                }
             }
         }
 

@@ -25,11 +25,7 @@ impl FilesWindow {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = tx.send(ops::load_folder_worker(&path));
-        });
-        tab.pending = Some(rx);
+        tab.pending = Some(atomical::io_pool().submit_result(move || ops::load_folder_worker(&path)));
         tab.loading_since = Some(Instant::now());
         tab.error = None;
         // In an administrator instance every tab is admin from the start;
@@ -275,7 +271,9 @@ impl FilesWindow {
 
     pub fn refilter_all(&mut self) {
         for tab in &mut self.tabs {
-            apply_filter(tab, &self.prefs);
+            let filter = self.chooser.as_ref().and_then(|c| c.current_filter()).cloned();
+            let dirs_only = self.chooser.as_ref().is_some_and(|c| c.is_directory());
+            apply_filter_with_chooser(tab, &self.prefs, filter.as_ref(), dirs_only);
         }
         self.dirty = true;
     }
@@ -426,8 +424,15 @@ impl FilesWindow {
             } else {
                 self.navigate(entry.path, out);
             }
-        } else if self.chooser {
-            *out = Outcome::Choose(entry.path);
+        } else if let Some(cfg) = self.chooser.as_ref() {
+            if cfg.is_save_single() {
+                self.chooser_name = entry.name.clone();
+                self.chooser_name_cursor = self.chooser_name.len();
+                self.chooser_name_anchor = self.chooser_name.len();
+                self.confirm_chooser_accept(out);
+            } else if !cfg.is_directory() {
+                *out = Outcome::Choose(vec![entry.path]);
+            }
         } else {
             *out = Outcome::Open(vec![entry.path]);
         }
@@ -445,6 +450,12 @@ impl FilesWindow {
         else {
             return;
         };
+        if !entry.folder && self.chooser.as_ref().is_some_and(|c| c.is_save_single()) {
+            self.chooser_name = entry.name.clone();
+            self.chooser_name_cursor = self.chooser_name.len();
+            self.chooser_name_anchor = self.chooser_name.len();
+            self.dirty = true;
+        }
         let double = self
             .click_record
             .take()
@@ -457,8 +468,15 @@ impl FilesWindow {
             }
             if entry.folder {
                 self.navigate(entry.path, out);
-            } else if self.chooser {
-                *out = Outcome::Choose(entry.path);
+            } else if let Some(cfg) = self.chooser.as_ref() {
+                if cfg.is_save_single() {
+                    self.chooser_name = entry.name.clone();
+                    self.chooser_name_cursor = self.chooser_name.len();
+                    self.chooser_name_anchor = self.chooser_name.len();
+                    self.confirm_chooser_accept(out);
+                } else if !cfg.is_directory() {
+                    *out = Outcome::Choose(vec![entry.path]);
+                }
             } else {
                 *out = Outcome::Open(vec![entry.path]);
             }

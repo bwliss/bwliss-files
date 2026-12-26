@@ -173,6 +173,9 @@ pub enum Hit {
     ChooserAccept,
     ChooserFolder,
     ChooserCancel,
+    ChooserNameInput,
+    ChooserFilterButton,
+    ChooserFilterOption(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,6 +291,7 @@ pub enum DialogChoice {
     OpenWith,
     CreateFolder,
     DeleteForever,
+    ConfirmOverwrite,
 }
 
 #[derive(Clone)]
@@ -305,6 +309,7 @@ enum DialogKind {
     OpenWith,
     NameFolder,
     ConfirmDelete,
+    ConfirmOverwrite,
 }
 
 /// One app offered by the Open With dialog.
@@ -395,7 +400,8 @@ impl Dialog {
             DialogKind::Properties
             | DialogKind::OpenWith
             | DialogKind::NameFolder
-            | DialogKind::ConfirmDelete => DialogChoice::Close,
+            | DialogKind::ConfirmDelete
+            | DialogKind::ConfirmOverwrite => DialogChoice::Close,
         }
     }
 }
@@ -557,7 +563,7 @@ pub(super) enum Outcome {
         label: String,
     },
     Close,
-    Choose(PathBuf),
+    Choose(Vec<PathBuf>),
 }
 
 pub(super) struct FilesWindow {
@@ -650,7 +656,13 @@ pub(super) struct FilesWindow {
     dialog_closing: Option<Dialog>,
     menu: Option<Menu>,
     preview: PreviewState,
-    chooser: bool,
+    chooser: Option<crate::chooser::ChooserConfig>,
+    chooser_name: String,
+    chooser_name_cursor: usize,
+    chooser_name_anchor: usize,
+    chooser_name_focused: bool,
+    chooser_filter_open: bool,
+    pending_overwrite: Option<PathBuf>,
     /// Administrator instance: launched through pkexec as a separate root
     /// process. Every tab lists and edits as root in this window.
     admin: bool,
@@ -815,15 +827,31 @@ pub(super) fn secondary_alpha(theme: &ThemePalette, alpha: f32) -> f32 {
 }
 
 pub fn apply_filter(tab: &mut Tab, prefs: &FilesPrefs) {
+    apply_filter_with_chooser(tab, prefs, None, false);
+}
+
+pub fn apply_filter_with_chooser(
+    tab: &mut Tab,
+    prefs: &FilesPrefs,
+    filter: Option<&crate::chooser::ChooserFilter>,
+    dirs_only: bool,
+) {
     let query = tab.query.to_lowercase();
     tab.shown = tab
         .entries
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| {
-            ((prefs.hidden || !entry.name.starts_with('.'))
-                && (query.is_empty() || entry.name.to_lowercase().contains(&query)))
-            .then_some(index)
+            let hidden_ok = prefs.hidden || !entry.name.starts_with('.');
+            let query_ok = query.is_empty() || entry.name.to_lowercase().contains(&query);
+            let chooser_ok = if entry.folder {
+                true
+            } else if dirs_only {
+                false
+            } else {
+                filter.is_none_or(|f| f.matches_name(&entry.name))
+            };
+            (hidden_ok && query_ok && chooser_ok).then_some(index)
         })
         .collect();
     sort_shown(
@@ -1126,6 +1154,42 @@ mod tests {
         prefs_desc.sort_desc = true;
         apply_filter(&mut tab, &prefs_desc);
         assert_eq!(tab.entries[tab.shown[0]].name, "z.txt");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn chooser_filter_keeps_folders_and_respects_dirs_only() {
+        let root = std::env::temp_dir()
+            .join(format!("bwliss-files-view-chooser-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("photo.png"), b"png").unwrap();
+        fs::write(root.join("notes.txt"), b"txt").unwrap();
+        let entries = read_folder(&root).unwrap();
+        let mut tab = Tab::new(root.clone());
+        tab.entries = entries;
+        let prefs = FilesPrefs::default();
+        let images = crate::chooser::ChooserFilter {
+            label: "Images".into(),
+            patterns: vec!["*.png".into()],
+        };
+
+        apply_filter_with_chooser(&mut tab, &prefs, Some(&images), false);
+        let names: Vec<&str> = tab
+            .shown
+            .iter()
+            .map(|&idx| tab.entries[idx].name.as_str())
+            .collect();
+        assert_eq!(names, vec!["sub", "photo.png"]);
+
+        apply_filter_with_chooser(&mut tab, &prefs, Some(&images), true);
+        let dirs: Vec<&str> = tab
+            .shown
+            .iter()
+            .map(|&idx| tab.entries[idx].name.as_str())
+            .collect();
+        assert_eq!(dirs, vec!["sub"]);
+
         fs::remove_dir_all(&root).unwrap();
     }
 }

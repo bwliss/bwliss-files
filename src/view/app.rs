@@ -101,13 +101,14 @@ impl App {
         let window = self
             .xdg_shell
             .create_window(wl, WindowDecorations::ServerDefault, &self.qh);
-        window.set_title(if self.chooser_mode {
-            "Choose a file"
+        let title_owned = if let Some(cfg) = self.chooser_config.as_ref() {
+            cfg.effective_title().to_owned()
         } else if self.admin {
-            "Files (Administrator)"
+            "Files (Administrator)".to_owned()
         } else {
-            "Files"
-        });
+            "Files".to_owned()
+        };
+        window.set_title(&title_owned);
         window.set_app_id(APP_ID);
         window.set_min_size(Some((540, 340)));
         window.commit();
@@ -201,7 +202,26 @@ impl App {
             dialog_closing: None,
             menu: None,
             preview: PreviewState::default(),
-            chooser: self.chooser_mode,
+            chooser_name: self
+                .chooser_config
+                .as_ref()
+                .map(|c| c.current_name.clone())
+                .unwrap_or_default(),
+            chooser_name_cursor: self
+                .chooser_config
+                .as_ref()
+                .map_or(0, |c| c.current_name.len()),
+            chooser_name_anchor: self
+                .chooser_config
+                .as_ref()
+                .map_or(0, |c| c.current_name.len()),
+            chooser_name_focused: self
+                .chooser_config
+                .as_ref()
+                .is_some_and(|c| c.is_save_single()),
+            chooser_filter_open: false,
+            pending_overwrite: None,
+            chooser: self.chooser_config.clone(),
             admin: self.admin,
             layout_init: false,
             regions: Vec::new(),
@@ -272,14 +292,14 @@ impl App {
                 if !f.presented && f.active_tab().is_some_and(|tab| tab.pending.is_none()) {
                     f.presented = true;
                     let count = f.active_tab().map_or(0, |tab| tab.shown.len());
-                    eprintln!("Bwliss: Files presented {count} entries");
+                    atomical::log_prod!("Bwliss: Files presented {count} entries");
                 }
                 animating
             }
             Ok(RenderOutcome::Deferred) => true,
             Err(err) => {
                 f.dirty = false;
-                eprintln!("Bwliss: Files: {err}");
+                atomical::log_error!("files: render failed: {err}");
                 animating
             }
         }
@@ -333,8 +353,8 @@ impl App {
                 self.files = None;
                 self.menu_popup = None;
             }
-            Outcome::Choose(path) => {
-                self.chooser_result = Some(path);
+            Outcome::Choose(paths) => {
+                self.chooser_result = Some(paths);
                 self.files = None;
                 self.menu_popup = None;
             }
