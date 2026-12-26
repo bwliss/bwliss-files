@@ -364,7 +364,7 @@ pub fn install_portal_in(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, Box<dy
 
     let portal_path = portal_dir.join("bwliss.portal");
     let portal_body = format!(
-        "[portal]\nDBusName={PORTAL_BUS_NAME}\nInterfaces=org.freedesktop.impl.portal.FileChooser;\nUseIn=kit;bwliss;wlroots;Hyprland;sway;\n"
+        "[portal]\nDBusName={PORTAL_BUS_NAME}\nInterfaces=org.freedesktop.impl.portal.FileChooser;\nUseIn=Kit;kit;Bwliss;bwliss;wlroots;Hyprland;sway;\n"
     );
     fs::write(&portal_path, portal_body)?;
 
