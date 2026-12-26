@@ -31,6 +31,7 @@ impl FilesWindow {
         // In an administrator instance every tab is admin from the start;
         // the load result confirms it (its worker runs as root too).
         tab.as_admin = self.admin;
+        tab.soft_reload = !fresh;
         if fresh {
             tab.entries.clear();
             tab.shown.clear();

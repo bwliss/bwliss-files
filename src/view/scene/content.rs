@@ -215,6 +215,7 @@ impl FilesWindow {
             text_lines: &text_lines,
             icon: glyph_name,
             stack_icons: &stack_icons,
+            show_open: self.chooser.is_none(),
         };
         let painted = glint::files_ui::paint_preview_pane(
             scene,

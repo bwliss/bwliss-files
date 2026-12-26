@@ -438,6 +438,137 @@ fn load_look() -> LookConfig {
     LookConfig::load_with_extra(&prefs.extra)
 }
 
+pub(crate) fn run_warm_chooser(
+    rx: Receiver<portal::WarmChooserRequest>,
+) -> Result<(), Box<dyn Error>> {
+    let conn = Connection::connect_to_env()?;
+    let (globals, queue) = registry_queue_init(&conn)?;
+    let qh = queue.handle();
+    let compositor_state = CompositorState::bind(&globals, &qh)?;
+    let xdg_shell = XdgShell::bind(&globals, &qh)?;
+    let seat_state = SeatState::new(&globals, &qh);
+    let data_device_manager = DataDeviceManagerState::bind(&globals, &qh)?;
+    let output = OutputState::new(&globals, &qh);
+    let registry = RegistryState::new(&globals);
+    let activation = ActivationState::bind(&globals, &qh).ok();
+    let look = load_look();
+    let mut app = App {
+        files: None,
+        menu_popup: None,
+        conn: conn.clone(),
+        qh,
+        compositor_state,
+        xdg_shell,
+        seat_state,
+        data_device_manager,
+        data_device: None,
+        drag_sources: Vec::new(),
+        dnd_drop_rx: None,
+        dnd_pending_offer: None,
+        press_serial: None,
+        output,
+        registry,
+        activation,
+        keyboard: None,
+        pointer: None,
+        renderer: Renderer::new()?,
+        theme: ThemePalette::load(),
+        corner_target: look.corner_scale,
+        corner_reset_dt: false,
+        reduced_motion: glint::motion::reduced_motion_requested(),
+        look,
+        initial_folder: None,
+        launched_children: Vec::new(),
+        modifiers: Modifiers::default(),
+        chooser_config: None,
+        admin: false,
+        chooser_result: None,
+        animating: true,
+    };
+    app.renderer.set_font_family(&app.look.font_family);
+    app.renderer.set_mono_family(&app.look.mono_font);
+    app.renderer.set_type_scale(app.look.type_scale);
+    let mut event_loop = EventLoop::try_new()?;
+    WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
+    let mut pacer = atomical::FramePacer::new(Duration::from_millis(16));
+    let mut prefs_timer = atomical::PeriodicTimer::every(Duration::from_millis(350));
+    atomical::log_prod!("portal: warm chooser ready");
+
+    while let Ok(req) = rx.recv() {
+        if req.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = req.reply.send(None);
+            continue;
+        }
+        let theme = app.theme.refresh();
+        let look = load_look();
+        app.theme = theme;
+        app.renderer.set_font_family(&look.font_family);
+        app.renderer.set_mono_family(&look.mono_font);
+        app.renderer.set_type_scale(look.type_scale);
+        app.corner_target = look.corner_scale;
+        app.look = look;
+        app.menu_popup = None;
+        app.files = None;
+        app.chooser_config = Some(req.config);
+        app.initial_folder = req.initial_folder;
+        app.chooser_result = None;
+        app.animating = true;
+        if let Err(err) = app.open_files() {
+            atomical::log_error!("portal: warm chooser failed to open window: {err}");
+            let _ = req.reply.send(None);
+            continue;
+        }
+        while app.files.is_some() {
+            if req.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                app.chooser_result = None;
+                break;
+            }
+            let active = app.animating || app.files.as_ref().is_some_and(|f| f.dirty);
+            let wait = pacer.next_wait(active, Duration::from_millis(25));
+            if let Err(err) = event_loop.dispatch(Some(wait), &mut app) {
+                atomical::log_error!("portal: warm chooser dispatch error: {err}");
+                break;
+            }
+            if prefs_timer.poll() {
+                let theme = app.theme.refresh();
+                let prefs_disk = Preferences::load().unwrap_or_default();
+                let mut next_look = LookConfig::load_with_extra(&prefs_disk.extra);
+                let next_corner_target = next_look.corner_scale;
+                if next_corner_target != app.corner_target {
+                    if app.look.corner_scale == app.corner_target {
+                        app.corner_reset_dt = true;
+                    }
+                    app.corner_target = next_corner_target;
+                }
+                if theme != app.theme || !same_except_corner(&next_look, &app.look) {
+                    next_look.corner_scale = app.look.corner_scale;
+                    app.theme = theme;
+                    app.renderer.set_font_family(&next_look.font_family);
+                    app.renderer.set_mono_family(&next_look.mono_font);
+                    app.renderer.set_type_scale(next_look.type_scale);
+                    app.look = next_look;
+                    if let Some(f) = &mut app.files {
+                        f.dirty = true;
+                    }
+                }
+            }
+            app.launched_children
+                .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+            if let Some(dt) = pacer.step_dt(0.033) {
+                app.animating = app.files_tick(dt);
+            }
+        }
+        let filter_idx = app.chooser_config.as_ref().map(|c| c.active_filter);
+        let result = app.chooser_result.take().map(|paths| (paths, filter_idx));
+        app.menu_popup = None;
+        app.files = None;
+        app.chooser_config = None;
+        let _ = conn.flush();
+        let _ = req.reply.send(result);
+    }
+    Ok(())
+}
+
 /// Look equality with `corner_scale` masked out, for the 350ms poll:
 /// corner changes are animated toward `corner_target` in `files_tick`
 /// instead of applying (and repainting) instantly.

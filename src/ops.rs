@@ -2206,6 +2206,30 @@ pub fn load_preview(path: &Path, is_dir: bool) -> PreviewData {
         symlink: false,
     };
     let cat = category(&entry_stub);
+    if ext == "svg" {
+        if meta.len() > 8 * 1024 * 1024 {
+            return PreviewData {
+                error: Some("SVG is too large to preview".into()),
+                ..PreviewData::default()
+            };
+        }
+        return match read_bounded(path, 8 * 1024 * 1024) {
+            Ok(bytes) => match glint::icons::decode_svg_asset(&bytes, 512) {
+                Some(asset) => PreviewData {
+                    asset: Some(Arc::new(asset)),
+                    ..PreviewData::default()
+                },
+                None => PreviewData {
+                    error: Some("Could not render SVG preview".into()),
+                    ..PreviewData::default()
+                },
+            },
+            Err(err) => PreviewData {
+                error: Some(err.to_string()),
+                ..PreviewData::default()
+            },
+        };
+    }
     if matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
         if meta.len() > 16 * 1024 * 1024 {
             return PreviewData {

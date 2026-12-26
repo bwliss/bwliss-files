@@ -168,6 +168,7 @@ impl App {
             band: None,
             hover_anim: HashMap::new(),
             press_anim: HashMap::new(),
+            ripples: Vec::new(),
             select_anim: HashMap::new(),
             tab_anims: HashMap::new(),
             closing_tabs: Vec::new(),

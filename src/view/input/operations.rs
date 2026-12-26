@@ -107,7 +107,28 @@ impl FilesWindow {
     pub fn reload_dirs(&mut self, dirs: &BTreeSet<PathBuf>) {
         for index in 0..self.tabs.len() {
             if dirs.contains(self.tabs[index].path()) {
-                self.load_tab(index, true);
+                self.load_tab(index, false);
+            }
+        }
+    }
+
+    /// Removes deleted/trashed items immediately so the list never flashes
+    /// back to the top, and nudges remaining rows to glide upward into place.
+    fn optimistic_remove_paths(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let scale = self.layout_scale;
+        for tab in &mut self.tabs {
+            let before = tab.entries.len();
+            tab.entries.retain(|entry| !paths.iter().any(|p| ops::same_path(&entry.path, p)));
+            if tab.entries.len() < before {
+                apply_filter(tab, &self.prefs);
+                tab.selected.clear();
+                tab.focus = None;
+                tab.anchor = None;
+                tab.view_settle_y = 14.0 * scale;
+                tab.view_fade = tab.view_fade.min(0.76);
             }
         }
     }
@@ -219,6 +240,7 @@ impl FilesWindow {
             return;
         }
         let mut trashed = Vec::new();
+        let mut trashed_paths = Vec::new();
         let mut errors = Vec::new();
         let mut dirs = BTreeSet::new();
         for path in &paths {
@@ -227,6 +249,7 @@ impl FilesWindow {
                     if let Some(parent) = path.parent() {
                         dirs.insert(parent.to_path_buf());
                     }
+                    trashed_paths.push(path.clone());
                     trashed.push(item);
                 }
                 Err(err) => errors.push(format!("{}: {err}", path.to_string_lossy())),
@@ -236,6 +259,7 @@ impl FilesWindow {
         if !trashed.is_empty() {
             self.push_undo(UndoEntry::Trash(trashed));
         }
+        self.optimistic_remove_paths(&trashed_paths);
         self.reload_dirs(&dirs);
         self.refresh_trash_label();
         if !errors.is_empty() {
@@ -268,14 +292,19 @@ impl FilesWindow {
         if self.in_trash_view() {
             let records = self.selected_trash_records();
             let mut deleted = 0usize;
+            let mut deleted_paths = Vec::new();
             let mut errors = Vec::new();
             for record in &records {
                 match ops::delete_trash_record(record) {
-                    Ok(()) => deleted += 1,
+                    Ok(()) => {
+                        deleted += 1;
+                        deleted_paths.push(record.trashed.clone());
+                    }
                     Err(err) => errors.push(err),
                 }
             }
-            self.load_tab(self.active, true);
+            self.optimistic_remove_paths(&deleted_paths);
+            self.load_tab(self.active, false);
             if !errors.is_empty() {
                 self.show_error(errors.join("; "));
             } else {
@@ -302,6 +331,9 @@ impl FilesWindow {
             }
         }
         let (deleted, errors) = ops::delete_permanently(&paths);
+        if errors.is_empty() {
+            self.optimistic_remove_paths(&paths);
+        }
         self.reload_dirs(&dirs);
         if !errors.is_empty() {
             self.show_error(errors.join("; "));

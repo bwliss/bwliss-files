@@ -352,6 +352,15 @@ impl FilesWindow {
                 tab.view_push = 0.0;
                 self.dirty = true;
             }
+            let next_settle_y = approach(tab.view_settle_y, 0.0, dt_m, 16.0);
+            if (next_settle_y - tab.view_settle_y).abs() > 0.05 {
+                tab.view_settle_y = next_settle_y;
+                self.dirty = true;
+                animating = true;
+            } else if tab.view_settle_y != 0.0 {
+                tab.view_settle_y = 0.0;
+                self.dirty = true;
+            }
             let next_fade = approach(tab.view_fade, 1.0, dt_m, 15.0);
             if (next_fade - tab.view_fade).abs() > 0.004 {
                 tab.view_fade = next_fade;
@@ -509,6 +518,12 @@ impl FilesWindow {
         let pressed = self.pressed.clone();
         let mut changed = retarget_hit_anim(&mut self.hover_anim, hover.as_ref(), dt_m, 20.0);
         changed |= retarget_hit_anim(&mut self.press_anim, pressed.as_ref(), dt_m, 26.0);
+        if !self.ripples.is_empty() {
+            for (_, _, tween) in &mut self.ripples {
+                changed |= tween.advance(dt_m);
+            }
+            self.ripples.retain(|(_, _, tween)| tween.is_active());
+        }
         let select_targets = self.selection_anim_targets();
         changed |= retarget_path_anim(&mut self.select_anim, &select_targets, dt_m, 17.0);
         if changed {
@@ -991,6 +1006,23 @@ impl FilesWindow {
                 }
                 self.pointer_down = true;
                 self.pressed_at = (px, py);
+                if let Some(ref ripple_hit) = hit_click {
+                    if matches!(
+                        ripple_hit,
+                        Hit::ChooserAccept
+                            | Hit::ChooserFolder
+                            | Hit::ChooserCancel
+                            | Hit::ChooserFilterButton
+                            | Hit::ChooserFilterOption(_)
+                            | Hit::PreviewOpen
+                            | Hit::PreviewProperties
+                    ) {
+                        let mut tween = glint::widgets::RippleTween::new();
+                        tween.start();
+                        self.ripples.push((ripple_hit.clone(), (px, py), tween));
+                        self.dirty = true;
+                    }
+                }
                 if self.dialog.is_some() || self.menu.is_some() {
                     self.pressed = hit_click;
                     self.dirty = true;

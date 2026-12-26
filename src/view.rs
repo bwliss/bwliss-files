@@ -67,7 +67,9 @@ pub struct Tab {
     anchor: Option<usize>,
     pending_select: Option<String>,
     view_push: f32,
+    view_settle_y: f32,
     view_fade: f32,
+    soft_reload: bool,
 }
 
 impl Tab {
@@ -94,7 +96,9 @@ impl Tab {
             anchor: None,
             pending_select: None,
             view_push: 0.0,
+            view_settle_y: 0.0,
             view_fade: 1.0,
+            soft_reload: false,
         }
     }
 
@@ -615,6 +619,7 @@ pub(super) struct FilesWindow {
     band: Option<BandState>,
     hover_anim: HashMap<Hit, f32>,
     press_anim: HashMap<Hit, f32>,
+    ripples: Vec<(Hit, (f32, f32), glint::widgets::RippleTween)>,
     select_anim: HashMap<PathBuf, f32>,
     tab_anims: HashMap<u64, TabChipAnim>,
     closing_tabs: Vec<ClosingTab>,
@@ -895,11 +900,22 @@ pub fn poll_tab(tab: &mut Tab, prefs: &FilesPrefs) -> bool {
                     }
                     match load.entries {
                         Ok(entries) => {
+                            let soft = tab.soft_reload;
+                            tab.soft_reload = false;
                             tab.entries = entries;
                             tab.error = None;
                             tab.as_admin = load.as_admin;
-                            tab.view_fade = 0.0;
+                            if !soft {
+                                tab.view_fade = 0.0;
+                            }
                             apply_filter(tab, prefs);
+                            tab.selected.retain(|&idx| idx < tab.shown.len());
+                            if tab.focus.is_some_and(|idx| idx >= tab.shown.len()) {
+                                tab.focus = tab.shown.len().checked_sub(1);
+                            }
+                            if tab.anchor.is_some_and(|idx| idx >= tab.shown.len()) {
+                                tab.anchor = tab.focus;
+                            }
                             if let Some(name) = tab.pending_select.take() {
                                 if let Some(index) = tab
                                     .shown

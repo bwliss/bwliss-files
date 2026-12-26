@@ -999,6 +999,7 @@ impl FilesWindow {
                     viewport,
                     scroll_y: tab.scroll_y,
                     push_x,
+                    push_y: tab.view_settle_y,
                     view_fade,
                     grid: grid_mode.then_some(glint::files_ui::GridSpec {
                         icon_px: self.prefs.icon_size.clamp(32.0, 192.0),
@@ -1451,7 +1452,7 @@ impl FilesWindow {
                 ) + dp(32.))
                 .max(dp(84.));
                 let cancel_w = dp(78.);
-                let show_folder_btn = !save_single && !cfg.is_directory();
+                let show_folder_btn = cfg.mode == crate::chooser::ChooserMode::SaveFiles;
                 let folder_w = if show_folder_btn { dp(124.) } else { 0.0 };
                 let has_filters = !cfg.filters.is_empty();
                 let filter_label = cfg
@@ -1592,6 +1593,25 @@ impl FilesWindow {
                     if ht > 0.01 {
                         rounded(&mut scene, fr, look.pill(fr.h), with_alpha(ink, 0.08 * ht));
                     }
+                    let pt_f = av(press_anim, &Hit::ChooserFilterButton);
+                    if pt_f > 0.01 {
+                        rounded(&mut scene, fr, look.pill(fr.h), with_alpha(ink, 0.10 * pt_f));
+                    }
+                    for (r_hit, (rx, ry), tween) in &self.ripples {
+                        if *r_hit == Hit::ChooserFilterButton {
+                            let (grow, fade) = tween.progress();
+                            glint::widgets::press_ripple(
+                                &mut scene,
+                                fr,
+                                [look.pill(fr.h); 4],
+                                (*rx - fr.x, *ry - fr.y),
+                                grow,
+                                fade,
+                                0.16,
+                                ink,
+                            );
+                        }
+                    }
                     label(
                         &mut scene,
                         fr.x + dp(12.),
@@ -1667,8 +1687,28 @@ impl FilesWindow {
                                 );
                             }
                             let h_opt = av(hover_anim, &opt_hit);
+                            let p_opt = av(press_anim, &opt_hit);
+                            let r_opt = rad((8.0 + 3.0 * p_opt).min(rr.h * 0.5));
                             if h_opt > 0.01 {
-                                rounded(&mut scene, rr, rad(8.), with_alpha(ink, 0.09 * h_opt));
+                                rounded(&mut scene, rr, r_opt, with_alpha(ink, 0.10 * h_opt));
+                            }
+                            if p_opt > 0.01 {
+                                rounded(&mut scene, rr, r_opt, with_alpha(ink, 0.12 * p_opt));
+                            }
+                            for (r_hit, (rx, ry), tween) in &self.ripples {
+                                if *r_hit == opt_hit {
+                                    let (grow, fade) = tween.progress();
+                                    glint::widgets::press_ripple(
+                                        &mut scene,
+                                        rr,
+                                        [r_opt; 4],
+                                        (*rx - rr.x, *ry - rr.y),
+                                        grow,
+                                        fade,
+                                        0.16,
+                                        ink,
+                                    );
+                                }
                             }
                             label(
                                 &mut scene,
@@ -1715,6 +1755,29 @@ impl FilesWindow {
                             r_btn,
                             with_alpha(if primary { ink } else { highest }, 0.14 * ht),
                         );
+                    }
+                    if pt > 0.01 {
+                        rounded(
+                            &mut scene,
+                            rect,
+                            r_btn,
+                            with_alpha(if primary { ink } else { accent }, 0.12 * pt),
+                        );
+                    }
+                    for (r_hit, (rx, ry), tween) in &self.ripples {
+                        if *r_hit == hit {
+                            let (grow, fade) = tween.progress();
+                            glint::widgets::press_ripple(
+                                &mut scene,
+                                rect,
+                                [r_btn; 4],
+                                (*rx - rect.x, *ry - rect.y),
+                                grow,
+                                fade,
+                                0.18,
+                                if primary { on_accent_container } else { accent },
+                            );
+                        }
                     }
                     scene.text_anchored(
                         rect.cx(),
