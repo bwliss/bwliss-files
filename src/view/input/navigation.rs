@@ -100,10 +100,14 @@ impl FilesWindow {
                 tab.current += 1;
             }
             tab.pending_select = None;
-            tab.view_push = push_dir * 28.0 * self.layout_scale;
+            tab.view_push = push_dir * 44.0 * self.layout_scale;
             tab.view_fade = 0.35;
         }
         if path_changed {
+            self.cascading = true;
+            self.cascade_elapsed = 0.0;
+            self.item_anims.clear();
+            self.exiting_items.clear();
             self.reset_path_scroll();
             self.load_tab(index, true);
         }
@@ -118,8 +122,12 @@ impl FilesWindow {
         if tab.current > 0 {
             tab.current -= 1;
             tab.pending_select = None;
-            tab.view_push = -28.0 * self.layout_scale;
+            tab.view_push = -44.0 * self.layout_scale;
             tab.view_fade = 0.35;
+            self.cascading = true;
+            self.cascade_elapsed = 0.0;
+            self.item_anims.clear();
+            self.exiting_items.clear();
             self.reset_path_scroll();
             self.load_tab(index, true);
         }
@@ -133,8 +141,12 @@ impl FilesWindow {
         if tab.current + 1 < tab.history.len() {
             tab.current += 1;
             tab.pending_select = None;
-            tab.view_push = 28.0 * self.layout_scale;
+            tab.view_push = 44.0 * self.layout_scale;
             tab.view_fade = 0.35;
+            self.cascading = true;
+            self.cascade_elapsed = 0.0;
+            self.item_anims.clear();
+            self.exiting_items.clear();
             self.reset_path_scroll();
             self.load_tab(index, true);
         }

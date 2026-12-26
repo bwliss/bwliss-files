@@ -82,6 +82,7 @@ impl App {
         let (mounts, network) = ops::load_mounts();
         let prefs_disk = Preferences::load().unwrap_or_default();
         let prefs = FilesPrefs::from_preferences(&prefs_disk);
+        let initial_icon_size = prefs.icon_size.clamp(32.0, 192.0);
         let mut initial = self.initial_folder.clone().unwrap_or_else(|| home.clone());
         let mut pending_select = None;
         if initial.is_file() {
@@ -170,6 +171,17 @@ impl App {
             press_anim: HashMap::new(),
             ripples: Vec::new(),
             select_anim: HashMap::new(),
+            item_anims: HashMap::new(),
+            exiting_items: Vec::new(),
+            display_icon_size: initial_icon_size,
+            view_shift_y: glint::motion::Spring::spatial(
+                0.0,
+                glint::motion::MotionScheme::Expressive,
+                glint::motion::MotionRole::FastSpatial,
+            ),
+            cascading: true,
+            cascade_elapsed: 0.0,
+            scrollbar_motion: widgets::ScrollbarMotion::default(),
             tab_anims: HashMap::new(),
             closing_tabs: Vec::new(),
             tab_pill: zero_rect(),

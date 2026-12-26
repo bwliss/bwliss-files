@@ -615,7 +615,7 @@ impl FilesWindow {
             let view_fade = tab.view_fade.clamp(0.0, 1.0);
             let inner_x = content.x + dp(14.);
             let inner_w = (content.w - dp(28.)).max(dp(60.));
-            let view_top = content.y + if self.prefs.grid { dp(14.) } else { dp(42.) };
+            let view_top = content.y + dp(42.);
             let view_bottom =
                 (content.bottom() - status_h - snack_reserved - dp(2.)).max(view_top + 4.);
             let view_h = (view_bottom - view_top).max(1.);
@@ -841,6 +841,13 @@ impl FilesWindow {
                     h: view_h,
                 };
                 let grid_mode = self.prefs.grid;
+                let display_icon_px = self.display_icon_size.clamp(32.0, 192.0);
+                let icon_px_scaled = dp(display_icon_px);
+                let min_w = (icon_px_scaled + dp(44.0)).max(icon_px_scaled * 1.55);
+                let grid_cols_now = ((inner_w / min_w).floor() as usize).max(1);
+                let grid_cell_w = inner_w / grid_cols_now as f32;
+                let grid_cell_h = icon_px_scaled + dp(58.0);
+                let list_row_h = dp(42.0);
                 let rename = self.rename.as_ref();
                 let caret_visible = widgets::caret_blink_visible(self.caret_elapsed);
                 let mut names = Vec::with_capacity(shown.len());
@@ -858,6 +865,10 @@ impl FilesWindow {
                     bool,
                     bool,
                     bool,
+                    f32,
+                    f32,
+                    f32,
+                    f32,
                 )> = Vec::with_capacity(shown.len());
                 for slot in 0..shown.len() {
                     let i = shown[slot];
@@ -867,10 +878,51 @@ impl FilesWindow {
                         modifieds.push(String::new());
                         kinds.push(String::new());
                         meta.push((
-                            slot, "", [0.0; 4], 0.0, 0.0, 0.0, false, false, false, false,
+                            slot, "", [0.0; 4], 0.0, 0.0, 0.0, false, false, false, false, 0.0,
+                            0.0, 1.0, 1.0,
                         ));
                         continue;
                     };
+                    let (slot_x, slot_y) = if grid_mode {
+                        let col = slot % grid_cols_now;
+                        let row = slot / grid_cols_now;
+                        (inner_x + col as f32 * grid_cell_w, view_top + row as f32 * grid_cell_h)
+                    } else {
+                        (content.x + dp(10.0), view_top + slot as f32 * list_row_h)
+                    };
+                    let anim = self
+                        .item_anims
+                        .entry(entry.path.clone())
+                        .or_insert_with(|| ItemAnim::new(self.cascading, slot, self.motion_scale));
+                    if anim.placed && anim.last_grid == grid_mode && anim.last_slot != slot {
+                        let dx = anim.last_x - slot_x;
+                        let dy = anim.last_y - slot_y;
+                        if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                            let sx = anim.slide_x.value + dx;
+                            let sy = anim.slide_y.value + dy;
+                            anim.slide_x = glint::motion::Spring::spatial(
+                                sx,
+                                glint::motion::MotionScheme::Expressive,
+                                glint::motion::MotionRole::DefaultSpatial,
+                            );
+                            anim.slide_x.retarget(0.0);
+                            anim.slide_y = glint::motion::Spring::spatial(
+                                sy,
+                                glint::motion::MotionScheme::Expressive,
+                                glint::motion::MotionRole::DefaultSpatial,
+                            );
+                            anim.slide_y.retarget(0.0);
+                        }
+                    }
+                    anim.last_x = slot_x;
+                    anim.last_y = slot_y;
+                    anim.last_slot = slot;
+                    anim.last_grid = grid_mode;
+                    anim.placed = true;
+                    let off_x = anim.slide_x.value;
+                    let off_y = anim.slide_y.value;
+                    let item_enter = anim.enter;
+                    let item_pop = anim.pop.value;
                     names.push(entry.name.clone());
                     sizes.push(entry.size.clone());
                     modifieds.push(entry.modified_text.clone());
@@ -916,6 +968,10 @@ impl FilesWindow {
                         hidden,
                         is_drop,
                         entry.symlink,
+                        off_x,
+                        off_y,
+                        item_enter,
+                        item_pop,
                     ));
                     let _ = (join_up, join_down, entry.folder);
                 }
@@ -936,6 +992,10 @@ impl FilesWindow {
                                 hidden,
                                 drop,
                                 symlink,
+                                offset_x,
+                                offset_y,
+                                enter,
+                                pop,
                             ),
                         )| {
                             let entry = entries.get(shown.get(slot).copied().unwrap_or(usize::MAX));
@@ -975,6 +1035,10 @@ impl FilesWindow {
                                 join_up,
                                 join_down,
                                 rename: rename_edit,
+                                offset_x,
+                                offset_y,
+                                enter,
+                                pop,
                             }
                         },
                     )
@@ -1000,9 +1064,10 @@ impl FilesWindow {
                     scroll_y: tab.scroll_y,
                     push_x,
                     push_y: tab.view_settle_y,
+                    shift_y: self.view_shift_y.value,
                     view_fade,
                     grid: grid_mode.then_some(glint::files_ui::GridSpec {
-                        icon_px: self.prefs.icon_size.clamp(32.0, 192.0),
+                        icon_px: display_icon_px,
                     }),
                     sort: glint::files_ui::FileSort {
                         key: sort_key,
@@ -1067,6 +1132,52 @@ impl FilesWindow {
                         _ => SortKey::Kind,
                     };
                     regions.push((rect, Hit::Sort(key)));
+                }
+                // Paint shrink-away exiting ghosts for recently deleted items.
+                for ghost in &self.exiting_items {
+                    let t = (ghost.elapsed / ghost.duration.max(0.001)).clamp(0.0, 1.0);
+                    let alpha = (1.0 - t).max(0.0);
+                    let pop = 1.0 - 0.2 * (t * t * t);
+                    let cx = ghost.x + ghost.w * 0.5;
+                    let cy = ghost.y + ghost.h * 0.5;
+                    if cy < view_top - ghost.h || cy > view_bottom + ghost.h {
+                        continue;
+                    }
+                    if ghost.grid {
+                        let gbox = ghost.icon_px * pop;
+                        let gcy = ghost.y + dp(12.0) + ghost.icon_px * 0.5;
+                        scene.round_rect(
+                            cx - gbox * 0.52,
+                            gcy - gbox * 0.52,
+                            gbox * 1.04,
+                            gbox * 1.04,
+                            dp(14.0).min(gbox * 0.28),
+                            with_alpha(dim, 0.12 * alpha),
+                        );
+                        icon(&mut scene, cx, gcy, ghost.icon, gbox * 0.62, with_alpha(dim, alpha));
+                        scene.icon_fill(1.0);
+                        scene.text_anchored(
+                            cx,
+                            text_vcenter(ghost.y + ghost.h - dp(18.0), role_size(look, TypeRole::BodySmall)),
+                            ellipsize(&ghost.name, (ghost.w - dp(16.0)).max(24.0), role_size(look, TypeRole::BodySmall)),
+                            role_size(look, TypeRole::BodySmall),
+                            role_weight(TypeRole::BodySmall),
+                            with_alpha(ink, alpha),
+                            FontFamily::Sans,
+                            TextAnchor::Center,
+                        );
+                    } else {
+                        icon(&mut scene, inner_x + dp(18.0), cy, ghost.icon, dp(21.0) * pop, with_alpha(dim, alpha));
+                        scene.text(
+                            inner_x + dp(42.0),
+                            text_vcenter(cy, role_size(look, TypeRole::BodyMedium)),
+                            ellipsize(&ghost.name, (inner_w - dp(80.0)).max(40.0), role_size(look, TypeRole::BodyMedium)),
+                            role_size(look, TypeRole::BodyMedium),
+                            role_weight(TypeRole::BodyMedium),
+                            with_alpha(ink, alpha),
+                            FontFamily::Sans,
+                        );
+                    }
                 }
             }
         }

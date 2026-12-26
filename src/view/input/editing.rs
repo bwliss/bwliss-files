@@ -671,7 +671,8 @@ impl FilesWindow {
                     if !self.prefs.grid {
                         self.prefs.grid = true;
                         self.prefs_changed();
-                        self.dirty = true;
+                        self.reset_tab_scroll();
+                        self.trigger_view_switch();
                     }
                     return;
                 }
@@ -679,7 +680,8 @@ impl FilesWindow {
                     if self.prefs.grid {
                         self.prefs.grid = false;
                         self.prefs_changed();
-                        self.dirty = true;
+                        self.reset_tab_scroll();
+                        self.trigger_view_switch();
                     }
                     return;
                 }

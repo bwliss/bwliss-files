@@ -343,7 +343,7 @@ impl FilesWindow {
         }
         // Active tab directional slide and fade transition.
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            let next_push = approach(tab.view_push, 0.0, dt_m, 18.0);
+            let next_push = approach(tab.view_push, 0.0, dt_m, 14.0);
             if (next_push - tab.view_push).abs() > 0.05 {
                 tab.view_push = next_push;
                 self.dirty = true;
@@ -526,6 +526,88 @@ impl FilesWindow {
         }
         let select_targets = self.selection_anim_targets();
         changed |= retarget_path_anim(&mut self.select_anim, &select_targets, dt_m, 17.0);
+        // Lumen icon-size smooth zoom (durMedium = 280ms curveStandard feel).
+        let target_icon = self.prefs.icon_size.clamp(32.0, 192.0);
+        let next_icon = approach(self.display_icon_size, target_icon, dt_m, 14.0);
+        if (next_icon - self.display_icon_size).abs() > 0.05 {
+            self.display_icon_size = next_icon;
+            changed = true;
+        } else if (self.display_icon_size - target_icon).abs() > 0.0 {
+            self.display_icon_size = target_icon;
+            changed = true;
+        }
+        // Lumen grid/list switch lift spring (14dp -> 0dp).
+        if snap_motion {
+            self.view_shift_y.retarget(0.0);
+            self.view_shift_y.snap();
+        } else if !self.view_shift_y.is_settled() {
+            self.view_shift_y.step(dt_m);
+            changed = true;
+        }
+        // Cascading staggered entry clock (900ms cap mirrors Lumen FolderPane.qml).
+        if self.cascading {
+            self.cascade_elapsed += dt_m;
+            if self.cascade_elapsed >= 0.9 {
+                self.cascading = false;
+            } else {
+                changed = true;
+            }
+        }
+        let dur_short = (0.18 * self.motion_scale.max(0.05)).max(0.001);
+        for anim in self.item_anims.values_mut() {
+            if snap_motion {
+                anim.slide_x.retarget(0.0);
+                anim.slide_x.snap();
+                anim.slide_y.retarget(0.0);
+                anim.slide_y.snap();
+                anim.enter = 1.0;
+                anim.enter_delay = 0.0;
+                anim.pop.retarget(1.0);
+                anim.pop.snap();
+                continue;
+            }
+            if !anim.slide_x.is_settled() {
+                anim.slide_x.step(dt_m);
+                changed = true;
+            }
+            if !anim.slide_y.is_settled() {
+                anim.slide_y.step(dt_m);
+                changed = true;
+            }
+            if anim.enter_delay > 0.0 {
+                anim.enter_delay = (anim.enter_delay - dt).max(0.0);
+                changed = true;
+            } else {
+                if anim.enter < 1.0 {
+                    anim.enter = (anim.enter + dt / dur_short).min(1.0);
+                    changed = true;
+                }
+                if !anim.pop.is_settled() {
+                    anim.pop.step(dt_m);
+                    changed = true;
+                }
+            }
+        }
+        // Lumen Leave transition: deleted items shrink (1.0 -> 0.80 InCubic) and fade out.
+        if !self.exiting_items.is_empty() {
+            for ghost in &mut self.exiting_items {
+                ghost.elapsed += dt;
+            }
+            self.exiting_items.retain(|g| g.elapsed < g.duration);
+            changed = true;
+        }
+        let sb_hover = self.hover == Some(Hit::ContentScrollbar) || self.scrollbar_drag.is_some();
+        let sb_press = self.scrollbar_drag.is_some();
+        self.scrollbar_motion.hover.retarget(if sb_hover { 1.0 } else { 0.0 });
+        self.scrollbar_motion.press.retarget(if sb_press { 1.0 } else { 0.0 });
+        if !self.scrollbar_motion.hover.is_settled() {
+            self.scrollbar_motion.hover.step(dt_m);
+            changed = true;
+        }
+        if !self.scrollbar_motion.press.is_settled() {
+            self.scrollbar_motion.press.step(dt_m);
+            changed = true;
+        }
         if changed {
             self.dirty = true;
             animating = true;
@@ -1016,6 +1098,8 @@ impl FilesWindow {
                             | Hit::ChooserFilterOption(_)
                             | Hit::PreviewOpen
                             | Hit::PreviewProperties
+                            | Hit::Sort(_)
+                            | Hit::Row(_)
                     ) {
                         let mut tween = glint::widgets::RippleTween::new();
                         tween.start();
@@ -1261,6 +1345,7 @@ impl FilesWindow {
                 self.prefs.grid = !self.prefs.grid;
                 self.prefs_changed();
                 self.reset_tab_scroll();
+                self.trigger_view_switch();
             }
             Hit::Preview => {
                 self.prefs.preview = !self.prefs.preview;

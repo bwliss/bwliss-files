@@ -113,24 +113,75 @@ impl FilesWindow {
     }
 
     /// Removes deleted/trashed items immediately so the list never flashes
-    /// back to the top, and nudges remaining rows to glide upward into place.
+    /// back to the top, spawns Lumen-style shrink-away ghosts, and glides
+    /// remaining rows/cells smoothly into their vacated slots.
     fn optimistic_remove_paths(&mut self, paths: &[PathBuf]) {
         if paths.is_empty() {
             return;
         }
         let scale = self.layout_scale;
-        for tab in &mut self.tabs {
+        let dur_short = (0.18 * self.motion_scale.max(0.1)).max(0.08);
+        let grid = self.prefs.grid;
+        let icon_px = self.display_icon_size * scale;
+        let cell_w = self.layout.cell_w;
+        let cell_h = self.layout.cell_h;
+        let row_h = self.layout.row_h;
+        let vp_w = self.layout.viewport.w;
+        let scroll_y = self.active_tab().map_or(0.0, |t| t.scroll_y);
+        let active = self.active;
+        for (ti, tab) in self.tabs.iter_mut().enumerate() {
             let before = tab.entries.len();
+            if ti == active {
+                for entry in &tab.entries {
+                    if paths.iter().any(|p| ops::same_path(&entry.path, p)) {
+                        if let Some(anim) = self.item_anims.remove(&entry.path) {
+                            if anim.placed {
+                                let cat = category(entry);
+                                let cat_color = [0.65, 0.72, 0.85, 1.0];
+                                self.exiting_items.push(ExitingItem {
+                                    name: entry.name.clone(),
+                                    icon: glyph(cat),
+                                    category_color: cat_color,
+                                    x: anim.last_x + anim.slide_x.value,
+                                    y: anim.last_y - scroll_y + anim.slide_y.value,
+                                    w: if grid { cell_w } else { vp_w },
+                                    h: if grid { cell_h } else { row_h },
+                                    icon_px,
+                                    elapsed: 0.0,
+                                    duration: dur_short,
+                                    grid,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             tab.entries.retain(|entry| !paths.iter().any(|p| ops::same_path(&entry.path, p)));
             if tab.entries.len() < before {
                 apply_filter(tab, &self.prefs);
                 tab.selected.clear();
                 tab.focus = None;
                 tab.anchor = None;
-                tab.view_settle_y = 14.0 * scale;
-                tab.view_fade = tab.view_fade.min(0.76);
+                tab.view_fade = tab.view_fade.min(0.88);
             }
         }
+    }
+
+    pub(super) fn trigger_view_switch(&mut self) {
+        self.view_shift_y = glint::motion::Spring::spatial(
+            14.0 * self.layout_scale,
+            glint::motion::MotionScheme::Expressive,
+            glint::motion::MotionRole::FastSpatial,
+        );
+        self.view_shift_y.retarget(0.0);
+        if let Some(tab) = self.active_tab_mut() {
+            tab.view_fade = 0.0;
+        }
+        self.cascading = true;
+        self.cascade_elapsed = 0.0;
+        self.item_anims.clear();
+        self.exiting_items.clear();
+        self.dirty = true;
     }
 
     pub fn undo_last(&mut self) {
@@ -2139,6 +2190,7 @@ impl FilesWindow {
                 self.prefs.grid = !self.prefs.grid;
                 self.prefs_changed();
                 self.reset_tab_scroll();
+                self.trigger_view_switch();
             }
             MenuAction::TogglePreview => {
                 self.prefs.preview = !self.prefs.preview;

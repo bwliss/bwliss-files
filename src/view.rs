@@ -107,6 +107,65 @@ impl Tab {
     }
 }
 
+#[derive(Clone)]
+pub struct ItemAnim {
+    pub last_x: f32,
+    pub last_y: f32,
+    pub last_slot: usize,
+    pub last_grid: bool,
+    pub placed: bool,
+    pub slide_x: glint::motion::Spring,
+    pub slide_y: glint::motion::Spring,
+    pub enter: f32,
+    pub enter_delay: f32,
+    pub pop: glint::motion::Spring,
+}
+
+impl ItemAnim {
+    pub fn new(cascading: bool, slot: usize, motion_scale: f32) -> Self {
+        use glint::motion::{MotionRole, MotionScheme, Spring};
+        let mut pop = Spring::spatial(
+            if cascading { 0.86 } else { 1.0 },
+            MotionScheme::Expressive,
+            MotionRole::FastSpatial,
+        );
+        if cascading {
+            pop.retarget(1.0);
+        }
+        Self {
+            last_x: 0.0,
+            last_y: 0.0,
+            last_slot: slot,
+            last_grid: false,
+            placed: false,
+            slide_x: Spring::spatial(0.0, MotionScheme::Expressive, MotionRole::DefaultSpatial),
+            slide_y: Spring::spatial(0.0, MotionScheme::Expressive, MotionRole::DefaultSpatial),
+            enter: if cascading { 0.0 } else { 1.0 },
+            enter_delay: if cascading {
+                (slot.min(24) as f32) * 0.016 * motion_scale.max(0.0)
+            } else {
+                0.0
+            },
+            pop,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ExitingItem {
+    pub name: String,
+    pub icon: &'static str,
+    pub category_color: glint::render::Rgba,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub icon_px: f32,
+    pub elapsed: f32,
+    pub duration: f32,
+    pub grid: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct TabChipAnim {
     pub enter: f32,
@@ -621,6 +680,13 @@ pub(super) struct FilesWindow {
     press_anim: HashMap<Hit, f32>,
     ripples: Vec<(Hit, (f32, f32), glint::widgets::RippleTween)>,
     select_anim: HashMap<PathBuf, f32>,
+    item_anims: HashMap<PathBuf, ItemAnim>,
+    exiting_items: Vec<ExitingItem>,
+    display_icon_size: f32,
+    view_shift_y: glint::motion::Spring,
+    cascading: bool,
+    cascade_elapsed: f32,
+    scrollbar_motion: widgets::ScrollbarMotion,
     tab_anims: HashMap<u64, TabChipAnim>,
     closing_tabs: Vec<ClosingTab>,
     tab_pill: Rect,
