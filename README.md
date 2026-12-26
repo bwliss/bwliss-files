@@ -1,34 +1,31 @@
-# Bwliss Files
+<h1 align="center">Bwliss Files</h1>
+<p align="center">The Bwliss file manager and file chooser.</p>
 
-Bwliss Files is the native Rust/Vulkan file manager for Bwliss and KitWM. It
-runs as a standalone xdg-toplevel (`bwliss-files [directory]`) and also
-implements `--chooser` mode and single-instance IPC with the shell.
+<p align="center">
+  <a href="https://github.com/bwliss/bwliss-files/blob/main/Cargo.toml">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/version-v0.1.0.svg?variant=secondary&size=sm&mode=dark&logo=git">
+      <img alt="Version" src="https://shieldcn.dev/badge/version-v0.1.0.svg?variant=secondary&size=sm&mode=light&logo=git">
+    </picture>
+  </a>
+  <a href="https://github.com/bwliss/bwliss-files/actions/workflows/ci.yml">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/CI-GitHub%20Actions.svg?variant=secondary&size=sm&mode=dark&logo=githubactions">
+      <img alt="CI" src="https://shieldcn.dev/badge/CI-GitHub%20Actions.svg?variant=secondary&size=sm&mode=light&logo=githubactions">
+    </picture>
+  </a>
+  <a href="LICENSE">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/license-MPL--2.0.svg?variant=secondary&size=sm&mode=dark&logo=lu:scale">
+      <img alt="License" src="https://shieldcn.dev/badge/license-MPL--2.0.svg?variant=secondary&size=sm&mode=light&logo=lu:scale">
+    </picture>
+  </a>
+</p>
 
-## Features
+Run `bwliss-files ~/Documents` in a Wayland session. Open a path with Ctrl+L or filter the current folder with Ctrl+F. Files has tabs, list and grid views, previews, drag and drop, and trash.
 
-- Places sidebar, breadcrumbs, history, back/forward/up, refresh, hidden files.
-- List/grid views, sortable Name/Kind/Size/Modified columns, pixel scrolling.
-- Tabs, editable path (`Ctrl+L`) and live filter (`Ctrl+F`).
-- Multi-select, marquee, rename (`F2`), copy/cut/paste, drag/drop, trash,
-  conflict dialog, undo, properties, context menus and a preview pane.
-- Shared Bwliss preferences and Glass opacity, theme and typography from
-  libglint/Bwliss Shell.
+Bwliss uses Files for the XDG FileChooser portal. Build the app from the [Bwliss workspace](https://github.com/bwliss/bwliss) with `cargo build --locked -p bwliss-files`.
 
-## Build
+for inquiries, contact hello@buwryy.net
 
-This repository expects sibling checkouts of `Bwliss-Shell`, `libglint` and
-`libsystematics` (see the parent workspace layout).
-
-```sh
-cargo build --release
-cargo test --offline
-./target/release/bwliss-files ~/Documents
-```
-
-## Architecture
-
-`src/main.rs` owns the Wayland client and renderer target, `src/ops.rs`
-contains bounded filesystem operations and preferences, and `src/view/`
-contains input, navigation, editing and scene composition. Rendering and
-Material primitives come from Glint through the shared Bwliss shell library;
-no shell runtime is needed to launch the app.
+<p align="center">made with ♡ by <a href="https://github.com/buwryme">buwryme</a></p>

@@ -155,7 +155,6 @@ impl ItemAnim {
 pub struct ExitingItem {
     pub name: String,
     pub icon: &'static str,
-    pub category_color: glint::render::Rgba,
     pub x: f32,
     pub y: f32,
     pub w: f32,

@@ -130,11 +130,9 @@ impl FilesWindow {
                         if let Some(anim) = self.item_anims.remove(&entry.path) {
                             if anim.placed {
                                 let cat = category(entry);
-                                let cat_color = [0.65, 0.72, 0.85, 1.0];
                                 self.exiting_items.push(ExitingItem {
                                     name: entry.name.clone(),
                                     icon: glyph(cat),
-                                    category_color: cat_color,
                                     x: anim.last_x + anim.slide_x.value,
                                     y: anim.last_y - scroll_y + anim.slide_y.value,
                                     w: if grid { cell_w } else { vp_w },
