@@ -105,9 +105,60 @@ impl FilesWindow {
                 .unwrap_or_else(|| "~".into()),
             EditMode::Filter => tab.map(|tab| tab.query.clone()).unwrap_or_default(),
         };
-        self.bar_edit = Some(BarEdit { mode, text });
+        self.bar_edit = Some(BarEdit {
+            mode,
+            text,
+            suggestions: Vec::new(),
+            suggestion_pick: 0,
+        });
         self.rename = None;
         self.menu = None;
+        if mode == EditMode::Path {
+            self.refresh_bar_suggestions();
+        }
+        self.dirty = true;
+    }
+
+    pub fn refresh_bar_suggestions(&mut self) {
+        let Some(edit) = &self.bar_edit else {
+            return;
+        };
+        if edit.mode != EditMode::Path {
+            return;
+        }
+        let text = edit.text.clone();
+        let current = self.current_path();
+        let suggestions = ops::path_suggestions(&text, &self.home, &current, 7);
+        if let Some(edit) = &mut self.bar_edit {
+            edit.suggestions = suggestions;
+            edit.suggestion_pick = edit.suggestion_pick.min(
+                edit.suggestions.len().saturating_sub(1),
+            );
+            if edit.suggestions.is_empty() {
+                edit.suggestion_pick = 0;
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn activate_typed_path(&mut self, path: PathBuf, out: &mut Outcome) {
+        if path.is_file() {
+            let parent = path.parent().map(Path::to_path_buf);
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            if let Some(parent) = parent {
+                self.navigate(parent, out);
+                let index = self.active;
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.pending_select = name;
+                }
+            }
+        } else if path.is_dir() {
+            self.navigate(path, out);
+        } else {
+            self.show_error("Invalid path");
+        }
         self.dirty = true;
     }
 
@@ -122,23 +173,16 @@ impl FilesWindow {
                     self.dirty = true;
                     return;
                 }
-                let current = self.current_path();
-                if let Some(path) = resolve_typed_path(text, &self.home, &current) {
-                    if path.is_file() {
-                        let parent = path.parent().map(Path::to_path_buf);
-                        let name = path
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned());
-                        if let Some(parent) = parent {
-                            self.navigate(parent, out);
-                            let index = self.active;
-                            if let Some(tab) = self.tabs.get_mut(index) {
-                                tab.pending_select = name;
-                            }
-                        }
-                    } else {
-                        self.navigate(path, out);
-                    }
+                let path = edit
+                    .suggestions
+                    .get(edit.suggestion_pick)
+                    .map(|suggestion| suggestion.path.clone())
+                    .or_else(|| {
+                        let current = self.current_path();
+                        resolve_typed_path(text, &self.home, &current)
+                    });
+                if let Some(path) = path {
+                    self.activate_typed_path(path, out);
                 } else {
                     self.show_error("Invalid path");
                 }
@@ -149,7 +193,11 @@ impl FilesWindow {
                     let hit = self.active_tab().and_then(|tab| {
                         tab.entries
                             .iter()
-                            .find(|entry| entry.folder && entry.name == text)
+                            .find(|entry| {
+                                entry.folder
+                                    && !tab.path().starts_with(&entry.path)
+                                    && entry.name == text
+                            })
                             .map(|entry| entry.path.clone())
                     });
                     if let Some(path) = hit {
@@ -165,7 +213,7 @@ impl FilesWindow {
                 } else if looks_like_path(text) {
                     let current = self.current_path();
                     if let Some(path) = resolve_typed_path(text, &self.home, &current) {
-                        self.navigate(path, out);
+                        self.activate_typed_path(path, out);
                     }
                 } else {
                     self.refilter_active();
@@ -940,6 +988,8 @@ impl FilesWindow {
                                         .active_tab()
                                         .map(|tab| tab.query.clone())
                                         .unwrap_or_default(),
+                                    suggestions: Vec::new(),
+                                    suggestion_pick: 0,
                                 });
                                 self.dirty = true;
                             }
@@ -1150,9 +1200,56 @@ impl FilesWindow {
     }
 
     pub fn handle_bar_edit_key(&mut self, event: &KeyEvent, ctrl: bool, out: &mut Outcome) {
+        let path_mode = self
+            .bar_edit
+            .as_ref()
+            .is_some_and(|edit| edit.mode == EditMode::Path);
         match event.keysym {
             Keysym::Escape => self.cancel_bar_edit(),
             Keysym::Return | Keysym::KP_Enter => self.accept_bar_edit(out),
+            Keysym::Up if path_mode => {
+                if let Some(edit) = &mut self.bar_edit {
+                    if !edit.suggestions.is_empty() {
+                        edit.suggestion_pick = if edit.suggestion_pick == 0 {
+                            edit.suggestions.len() - 1
+                        } else {
+                            edit.suggestion_pick - 1
+                        };
+                    }
+                }
+                self.dirty = true;
+                return;
+            }
+            Keysym::Down if path_mode => {
+                if let Some(edit) = &mut self.bar_edit {
+                    if !edit.suggestions.is_empty() {
+                        edit.suggestion_pick = (edit.suggestion_pick + 1) % edit.suggestions.len();
+                    }
+                }
+                self.dirty = true;
+                return;
+            }
+            Keysym::Tab | Keysym::Right if path_mode => {
+                let completion = self
+                    .bar_edit
+                    .as_ref()
+                    .and_then(|edit| edit.suggestions.get(edit.suggestion_pick))
+                    .map(|suggestion| {
+                        let mut text = suggestion.accept_text.clone();
+                        if suggestion.folder && !text.ends_with('/') {
+                            text.push('/');
+                        }
+                        text
+                    });
+                if let Some(text) = completion {
+                    if let Some(edit) = &mut self.bar_edit {
+                        edit.text = text;
+                        edit.suggestion_pick = 0;
+                    }
+                    self.refresh_bar_suggestions();
+                    return;
+                }
+            }
             Keysym::BackSpace => {
                 let update_filter = self
                     .bar_edit
@@ -1184,6 +1281,8 @@ impl FilesWindow {
                         tab.query = text;
                         apply_filter(tab, &prefs);
                     }
+                } else {
+                    self.refresh_bar_suggestions();
                 }
                 self.dirty = true;
             }
@@ -1221,7 +1320,15 @@ impl FilesWindow {
             .as_ref()
             .is_some_and(|edit| edit.mode == EditMode::Filter);
         if !filter_mode {
-            self.dirty = true;
+            if self
+                .bar_edit
+                .as_ref()
+                .is_some_and(|edit| edit.mode == EditMode::Path)
+            {
+                self.refresh_bar_suggestions();
+            } else {
+                self.dirty = true;
+            }
             return;
         }
         let prefs = self.prefs.clone();

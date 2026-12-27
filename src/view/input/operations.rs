@@ -148,6 +148,9 @@ impl FilesWindow {
                 }
             }
             tab.entries.retain(|entry| !paths.iter().any(|p| ops::same_path(&entry.path, p)));
+            if let Some(saved) = &mut tab.folder_entries {
+                saved.retain(|entry| !paths.iter().any(|p| ops::same_path(&entry.path, p)));
+            }
             if tab.entries.len() < before {
                 apply_filter(tab, &self.prefs);
                 tab.selected.clear();

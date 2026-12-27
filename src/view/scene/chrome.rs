@@ -20,10 +20,16 @@ impl FilesWindow {
         let style = files_ui_style(theme, look, self.target.logical_w as f32);
         let av = |map: &HashMap<Hit, f32>, hit: &Hit| map.get(hit).copied().unwrap_or(0.0);
         let as_admin = self.active_tab().is_some_and(|tab| tab.as_admin);
-        let filter_query = self
-            .active_tab()
-            .map(|tab| tab.query.clone())
-            .filter(|q| !q.is_empty());
+        let filter_query = self.active_tab().and_then(|tab| {
+            let query = tab.query.trim();
+            if query.is_empty() {
+                None
+            } else if tab.search_truncated {
+                Some(format!("Search: {query} · limited"))
+            } else {
+                Some(format!("Search: {query}"))
+            }
+        });
         let drop_path = if self.drag.is_some() || self.dnd_hover.is_some() {
             self.hover
                 .as_ref()
@@ -83,9 +89,9 @@ impl FilesWindow {
             .map(|edit| glint::files_ui::PathEdit {
                 text: edit.text.as_str(),
                 placeholder: if edit.mode == EditMode::Path {
-                    "Go to a folder…"
+                    "Go to a folder or type a path…"
                 } else {
-                    "Filter this folder…"
+                    "Search files and folders…"
                 },
                 icon: if edit.mode == EditMode::Path {
                     "folder_open"
@@ -146,6 +152,135 @@ impl FilesWindow {
 
     pub fn modifiers_copy_hint(&self) -> bool {
         self.current_modifiers.ctrl
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_path_suggestions(
+        &self,
+        scene: &mut Scene,
+        regions: &mut Vec<(Rect, Hit)>,
+        path_rect: Rect,
+        look: &LookConfig,
+        theme: &ThemePalette,
+        hover_anim: &HashMap<Hit, f32>,
+    ) {
+        let Some(edit) = self.bar_edit.as_ref() else {
+            return;
+        };
+        if edit.mode != EditMode::Path || edit.suggestions.is_empty() {
+            return;
+        }
+        let w = self.target.logical_w as f32;
+        let style = files_ui_style(theme, look, w);
+        let dp = |v: f32| style.dp(v);
+        let rows = edit.suggestions.len().min(7);
+        let row_h = dp(38.0);
+        let pad = dp(6.0);
+        let panel_w = path_rect.w.max(dp(300.0)).min((w - dp(24.0)).max(dp(120.0)));
+        let panel_x = path_rect.x.min(w - dp(14.0) - panel_w).max(dp(12.0));
+        let panel = Rect {
+            x: panel_x,
+            y: path_rect.bottom() + dp(6.0),
+            w: panel_w,
+            h: pad * 2.0 + rows as f32 * row_h,
+        };
+        let rgb = |v: [u8; 3]| {
+            [
+                v[0] as f32 / 255.0,
+                v[1] as f32 / 255.0,
+                v[2] as f32 / 255.0,
+                1.0,
+            ]
+        };
+        let ink = rgb(theme.on_surface);
+        let dim = rgb(theme.on_surface_variant);
+        let accent = rgb(theme.primary);
+        scene.soft_shadow_round_rect(
+            panel.x,
+            panel.y + dp(4.0),
+            panel.w,
+            panel.h,
+            dp(16.0),
+            dp(18.0),
+            [0.0, 0.0, 0.0, 0.36],
+        );
+        scene.outlined_round_rect(
+            panel.x,
+            panel.y,
+            panel.w,
+            panel.h,
+            dp(16.0),
+            1.0,
+            rgb(theme.surface_container_high),
+            with_alpha(rgb(theme.outline_variant), 0.75),
+        );
+        let label_size = style.title_small.0;
+        let label_weight = style.title_small.1;
+        let detail_size = style.body_small.0;
+        for (index, suggestion) in edit.suggestions.iter().take(rows).enumerate() {
+            let row = Rect {
+                x: panel.x + pad * 0.5,
+                y: panel.y + pad + index as f32 * row_h,
+                w: panel.w - pad,
+                h: row_h,
+            };
+            let hit = Hit::Suggestion(index);
+            let hovered = edit.suggestion_pick == index;
+            let ht = hover_anim.get(&hit).copied().unwrap_or(0.0);
+            let tint = if hovered { 1.0 } else { ht };
+            if tint > 0.01 {
+                scene.round_rect(
+                    row.x,
+                    row.y + dp(1.0),
+                    row.w,
+                    row.h - dp(2.0),
+                    dp(11.0),
+                    with_alpha(accent, 0.14 * tint),
+                );
+            }
+            let icon_x = row.x + dp(20.0);
+            let icon_size = dp(18.0);
+            scene.text_anchored(
+                icon_x,
+                icon_vcenter(row.cy(), icon_size),
+                if suggestion.folder {
+                    "folder"
+                } else {
+                    "description"
+                },
+                icon_size,
+                400,
+                if tint > 0.01 { accent } else { dim },
+                FontFamily::Icons,
+                TextAnchor::Center,
+            );
+            scene.icon_fill(1.0);
+            let detail_w = (row.w * 0.38).clamp(dp(70.0), dp(190.0));
+            let label_x = row.x + dp(40.0);
+            let label_w = (row.w - dp(56.0) - detail_w).max(dp(48.0));
+            let label = ellipsize(&suggestion.label, label_w, label_size);
+            scene.text(
+                label_x,
+                text_vcenter(row.cy(), label_size),
+                label,
+                label_size,
+                label_weight,
+                ink,
+                FontFamily::Sans,
+            );
+            let detail = ellipsize(&suggestion.detail, detail_w, detail_size);
+            scene.text_anchored(
+                row.right() - dp(14.0),
+                text_vcenter(row.cy(), detail_size),
+                detail,
+                detail_size,
+                450,
+                with_alpha(dim, 0.78),
+                FontFamily::Mono,
+                TextAnchor::End,
+            );
+            regions.push((row, hit));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

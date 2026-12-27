@@ -303,8 +303,11 @@ impl FilesWindow {
 
         let prefs = self.prefs.clone();
         let mut any_loading = false;
+        let mut any_searching = false;
         for index in 0..self.tabs.len() {
-            if poll_tab(&mut self.tabs[index], &prefs) {
+            let loaded = poll_tab(&mut self.tabs[index], &prefs);
+            let searched = poll_search(&mut self.tabs[index], &prefs);
+            if loaded || searched {
                 if let Some(cfg) = self.chooser.as_ref() {
                     let filter = cfg.current_filter();
                     let dirs_only = cfg.is_directory();
@@ -317,9 +320,13 @@ impl FilesWindow {
                     animating = true;
                 }
             }
+            any_searching |= self.tabs[index].searching();
             if index == self.active && self.tabs[index].pending.is_some() {
                 any_loading = true;
             }
+        }
+        if any_searching {
+            animating = true;
         }
         if any_loading {
             self.loading_phase += dt / 0.65;
@@ -1090,6 +1097,7 @@ impl FilesWindow {
                             | Hit::PreviewProperties
                             | Hit::Sort(_)
                             | Hit::Row(_)
+                            | Hit::Suggestion(_)
                     ) {
                         let mut tween = glint::widgets::RippleTween::new();
                         tween.start();
@@ -1405,12 +1413,25 @@ impl FilesWindow {
                 }
             }
             Hit::PathBar => self.start_bar_edit(EditMode::Path),
+            Hit::Suggestion(index) => {
+                let suggestion = self
+                    .bar_edit
+                    .as_ref()
+                    .and_then(|edit| edit.suggestions.get(index))
+                    .cloned();
+                if let Some(suggestion) = suggestion {
+                    self.bar_edit = None;
+                    self.activate_typed_path(suggestion.path, out);
+                }
+            }
             Hit::EditClear => {
                 if let Some(edit) = &mut self.bar_edit {
                     edit.text.clear();
                     let filter = edit.mode == EditMode::Filter;
                     if filter {
                         self.sync_filter_from_edit();
+                    } else {
+                        self.refresh_bar_suggestions();
                     }
                 } else {
                     if let Some(tab) = self.active_tab_mut() {

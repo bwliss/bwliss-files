@@ -31,6 +31,13 @@ impl FilesWindow {
         tab.as_admin = self.admin;
         tab.soft_reload = !fresh;
         if fresh {
+            if let Some(job) = tab.search_job.take() {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            tab.search_due = None;
+            tab.folder_entries = None;
+            tab.search_results_query = None;
+            tab.search_truncated = false;
             tab.entries.clear();
             tab.shown.clear();
             tab.free_bytes = None;

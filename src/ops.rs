@@ -452,15 +452,22 @@ pub const ADMIN_PRESERVE_ENV: &[&str] = &[
 ];
 
 pub fn admin_launch_command(path: &Path) -> (String, Vec<String>, Vec<(String, String)>) {
+    admin_launch_command_with(path, |name| env::var(name).ok())
+}
+
+fn admin_launch_command_with(
+    path: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> (String, Vec<String>, Vec<(String, String)>) {
     let exe = env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "bwliss-files".to_owned());
     let mut env_pairs: Vec<(String, String)> = ADMIN_PRESERVE_ENV
         .iter()
-        .filter_map(|name| env::var(name).ok().map(|value| ((*name).to_owned(), value)))
+        .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
         .collect();
 
-    if let Some(home) = env::var("HOME").ok().filter(|h| Path::new(h).is_absolute()) {
+    if let Some(home) = lookup("HOME").filter(|h| Path::new(h).is_absolute()) {
         let base = PathBuf::from(&home);
         let synthesize = |pairs: &mut Vec<(String, String)>, name: &str, sub: &str| {
             if !pairs.iter().any(|(key, _)| key == name) {
@@ -1163,6 +1170,123 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+pub struct FolderSearchResult {
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+pub fn search_folder_worker(
+    root: &Path,
+    query: &str,
+    include_hidden: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> FolderSearchResult {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    const RESULT_LIMIT: usize = 300;
+    const VISIT_LIMIT: usize = 30_000;
+    const DIR_LIMIT: usize = 4_000;
+    const TIME_LIMIT: Duration = Duration::from_secs(4);
+    const MAX_DEPTH: usize = 24;
+
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|term| term.to_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return FolderSearchResult {
+            entries: Vec::new(),
+            truncated: false,
+        };
+    }
+    let started = Instant::now();
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    let mut dirs = 0usize;
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if dirs >= DIR_LIMIT || visited >= VISIT_LIMIT || started.elapsed() >= TIME_LIMIT {
+            truncated = true;
+            break;
+        }
+        dirs += 1;
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut names: Vec<std::ffi::OsString> = read
+            .flatten()
+            .map(|item| item.file_name())
+            .collect();
+        names.sort();
+        for name_os in names {
+            if cancel.load(Ordering::Relaxed) {
+                break 'walk;
+            }
+            if visited >= VISIT_LIMIT || started.elapsed() >= TIME_LIMIT {
+                truncated = true;
+                break 'walk;
+            }
+            visited += 1;
+            if visited % 128 == 0 {
+                std::thread::yield_now();
+            }
+            if visited % 512 == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let path = dir.join(&name_os);
+            let name = name_os.to_string_lossy().replace(char::is_control, " ");
+            if !include_hidden && name.starts_with('.') {
+                continue;
+            }
+            let link_meta = fs::symlink_metadata(&path).ok();
+            let symlink = link_meta
+                .as_ref()
+                .is_some_and(|meta| meta.file_type().is_symlink());
+            let meta = fs::metadata(&path).ok();
+            let folder = meta.as_ref().is_some_and(|meta| meta.is_dir());
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let haystack = relative.to_string_lossy().to_lowercase();
+            if terms.iter().all(|term| haystack.contains(term)) {
+                let bytes = meta
+                    .as_ref()
+                    .filter(|meta| meta.is_file())
+                    .map_or(0, |meta| meta.len());
+                let size = if folder { String::new() } else { format_size(bytes) };
+                let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
+                let modified_text = modified.map(format_modified).unwrap_or_default();
+                entries.push(Entry {
+                    path: path.clone(),
+                    name,
+                    folder,
+                    bytes,
+                    size,
+                    modified,
+                    modified_text,
+                    symlink,
+                });
+                if entries.len() >= RESULT_LIMIT {
+                    truncated = true;
+                    break 'walk;
+                }
+            }
+            if folder && !symlink && depth < MAX_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        truncated = true;
+    }
+    entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
+    FolderSearchResult { entries, truncated }
+}
+
 pub fn sort_shown(shown: &mut [usize], entries: &[Entry], key: SortKey, desc: bool) {
     shown.sort_by(|&a, &b| {
         let (ea, eb) = (&entries[a], &entries[b]);
@@ -1399,6 +1523,94 @@ pub fn looks_like_path(text: &str) -> bool {
         || trimmed == ".."
         || trimmed.starts_with("./")
         || trimmed.starts_with("../")
+}
+
+#[derive(Clone)]
+pub struct PathSuggestion {
+    pub path: PathBuf,
+    pub label: String,
+    pub detail: String,
+    pub folder: bool,
+    pub accept_text: String,
+}
+
+pub fn path_suggestions(
+    text: &str,
+    home: &Path,
+    current: &Path,
+    limit: usize,
+) -> Vec<PathSuggestion> {
+    let raw = text.trim();
+    let (dir_part, prefix) = match raw.rfind('/') {
+        Some(index) => (&raw[..=index], &raw[index + 1..]),
+        None => ("", raw),
+    };
+    let base_dir = if raw == "~" {
+        home.to_path_buf()
+    } else if dir_part.is_empty() {
+        current.to_path_buf()
+    } else {
+        resolve_typed_path(dir_part, home, current)
+            .unwrap_or_else(|| PathBuf::from(dir_part))
+    };
+    let prefix = if raw == "~" { "" } else { prefix };
+    let prefix_lower = prefix.to_lowercase();
+    let Ok(read) = fs::read_dir(&base_dir) else {
+        return Vec::new();
+    };
+    let show_hidden = prefix.starts_with('.');
+    let mut found: Vec<(u8, bool, String, PathSuggestion)> = Vec::new();
+    for item in read.flatten() {
+        let name = item.file_name().to_string_lossy().replace(char::is_control, " ");
+        if name.is_empty() || (!show_hidden && name.starts_with('.')) {
+            continue;
+        }
+        let lower = name.to_lowercase();
+        let score = if prefix_lower.is_empty() || lower == prefix_lower {
+            0
+        } else if lower.starts_with(&prefix_lower) {
+            1
+        } else if lower.contains(&prefix_lower) {
+            2
+        } else {
+            continue;
+        };
+        let path = item.path();
+        let folder = fs::metadata(&path).is_ok_and(|meta| meta.is_dir());
+        let parent = path
+            .parent()
+            .map(|parent| {
+                let mut detail = contract_home(parent, home);
+                if !detail.ends_with('/') {
+                    detail.push('/');
+                }
+                detail
+            })
+            .unwrap_or_default();
+        let accept_text = contract_home(&path, home);
+        found.push((
+            score,
+            folder,
+            lower,
+            PathSuggestion {
+                path,
+                label: name,
+                detail: parent,
+                folder,
+                accept_text,
+            },
+        ));
+    }
+    found.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, _, suggestion)| suggestion)
+        .collect()
 }
 
 pub struct TrashedItem {
@@ -2826,7 +3038,11 @@ mod tests {
         assert!(entries.iter().all(|e| e.modified.is_some()));
 
         fs::write(&a, b"blocker").unwrap();
-        let rec_a = records.iter().find(|r| r.original == a).unwrap().clone();
+        let rec_a = records
+            .iter()
+            .find(|r| r.original == a && fs::read(&r.trashed).is_ok_and(|b| b == b"a2"))
+            .unwrap()
+            .clone();
         assert!(restore_trash_record_in(&rec_a, &data).is_err());
         fs::remove_file(&a).unwrap();
         let restored = restore_trash_record_in(&rec_a, &data).unwrap();
@@ -3226,16 +3442,77 @@ mod tests {
     }
 
     #[test]
+    fn recursive_search_finds_nested_files_and_honors_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = std::env::temp_dir().join(format!(
+            "bwliss-files-search-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub/deep")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join("notes.md"), b"root").unwrap();
+        fs::write(root.join("sub/deep/note.txt"), b"deep").unwrap();
+        fs::write(root.join(".hidden/note.secret"), b"hidden").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = search_folder_worker(&root, "note", false, &cancel);
+        assert!(!result.truncated);
+        let paths: Vec<PathBuf> = result.entries.iter().map(|entry| entry.path.clone()).collect();
+        assert!(paths.contains(&root.join("notes.md")));
+        assert!(paths.contains(&root.join("sub/deep/note.txt")));
+        assert!(!paths.iter().any(|path| path.ends_with("note.secret")));
+
+        let hidden = search_folder_worker(&root, "secret", true, &cancel);
+        assert_eq!(hidden.entries.len(), 1);
+        assert!(hidden.entries[0].path.ends_with(".hidden/note.secret"));
+
+        cancel.store(true, Ordering::Relaxed);
+        assert!(search_folder_worker(&root, "note", false, &cancel).entries.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn path_suggestions_follow_typed_directory_and_prefix() {
+        let root = std::env::temp_dir().join(format!(
+            "bwliss-files-suggest-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Documents")).unwrap();
+        fs::write(root.join("Dog.txt"), b"x").unwrap();
+        fs::write(root.join("other.txt"), b"y").unwrap();
+        let suggestions = path_suggestions("~/Do", &root, &root, 5);
+        let labels: Vec<&str> = suggestions.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["Documents", "Dog.txt"]);
+        assert!(suggestions[0].folder);
+        assert_eq!(suggestions[0].accept_text, "~/Documents");
+
+        let nested = path_suggestions("", &root, &root.join("Documents"), 5);
+        assert!(nested.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn admin_launch_command_elevates_this_binary_with_preserved_env() {
-        let (program, args, env_pairs) = admin_launch_command(Path::new("/root"));
+        let (program, args, env_pairs) = admin_launch_command_with(Path::new("/root"), |name| {
+            match name {
+                "WAYLAND_DISPLAY" => Some("wayland-1".to_owned()),
+                "XDG_RUNTIME_DIR" => Some("/run/user/1001".to_owned()),
+                "HOME" => Some("/home/runner".to_owned()),
+                _ => None,
+            }
+        });
         assert_eq!(program, "pkexec");
         assert!(args.contains(&"--disable-internal-agent".to_string()));
 
         assert!(args.contains(&"env".to_string()));
-        for var in ["WAYLAND_DISPLAY=", "XDG_RUNTIME_DIR="] {
+        for expected in [
+            "WAYLAND_DISPLAY=wayland-1",
+            "XDG_RUNTIME_DIR=/run/user/1001",
+        ] {
             assert!(
-                args.iter().any(|arg| arg.starts_with(var)),
-                "env wrapper must carry {var}: {args:?}"
+                args.iter().any(|arg| arg == expected),
+                "env wrapper must carry {expected}: {args:?}"
             );
         }
         assert!(

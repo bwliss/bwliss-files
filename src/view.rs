@@ -20,7 +20,8 @@ use glint::widgets::{
 use smithay_client_toolkit::seat::pointer::AxisScroll;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use wayland_client::protocol::wl_pointer::AxisSource;
 
 const BTN_RIGHT: u32 = 0x111;
@@ -43,6 +44,14 @@ pub enum EditMode {
 struct BarEdit {
     mode: EditMode,
     text: String,
+    suggestions: Vec<ops::PathSuggestion>,
+    suggestion_pick: usize,
+}
+
+struct SearchJob {
+    query: String,
+    cancel: Arc<AtomicBool>,
+    receiver: std::sync::mpsc::Receiver<ops::FolderSearchResult>,
 }
 
 pub struct Tab {
@@ -57,6 +66,11 @@ pub struct Tab {
     as_admin: bool,
     free_bytes: Option<u64>,
     query: String,
+    folder_entries: Option<Vec<Entry>>,
+    search_job: Option<SearchJob>,
+    search_due: Option<Instant>,
+    search_results_query: Option<String>,
+    search_truncated: bool,
     scroll_y: f32,
     scroll_target: f32,
     scroll_anim: Option<ScrollAnim>,
@@ -86,6 +100,11 @@ impl Tab {
             as_admin: false,
             free_bytes: None,
             query: String::new(),
+            folder_entries: None,
+            search_job: None,
+            search_due: None,
+            search_results_query: None,
+            search_truncated: false,
             scroll_y: 0.0,
             scroll_target: 0.0,
             scroll_anim: None,
@@ -104,6 +123,18 @@ impl Tab {
 
     pub fn path(&self) -> &Path {
         &self.history[self.current]
+    }
+
+    pub fn searching(&self) -> bool {
+        self.search_job.is_some() || self.search_due.is_some()
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        if let Some(job) = self.search_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -238,6 +269,7 @@ pub enum Hit {
     ChooserNameInput,
     ChooserFilterButton,
     ChooserFilterOption(usize),
+    Suggestion(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -864,20 +896,51 @@ pub fn apply_filter(tab: &mut Tab, prefs: &FilesPrefs) {
     apply_filter_with_chooser(tab, prefs, None, false);
 }
 
+fn cancel_search(tab: &mut Tab) {
+    if let Some(job) = tab.search_job.take() {
+        job.cancel.store(true, Ordering::Relaxed);
+    }
+    tab.search_due = None;
+}
+
 pub fn apply_filter_with_chooser(
     tab: &mut Tab,
     prefs: &FilesPrefs,
     filter: Option<&crate::chooser::ChooserFilter>,
     dirs_only: bool,
 ) {
-    let query = tab.query.to_lowercase();
+    let trimmed = tab.query.trim().to_string();
+    let query = trimmed.to_lowercase();
+    let path_query = looks_like_path(&trimmed);
+    if query.is_empty() || path_query {
+        cancel_search(tab);
+        tab.search_results_query = None;
+        tab.search_truncated = false;
+        if let Some(saved) = tab.folder_entries.take() {
+            tab.entries = saved;
+        }
+    } else if tab.search_results_query.as_deref() == Some(trimmed.as_str()) {
+        // The recursive worker produced this list; keep it while it matches.
+    } else {
+        cancel_search(tab);
+        tab.search_results_query = None;
+        tab.search_truncated = false;
+        if let Some(saved) = tab.folder_entries.take() {
+            tab.entries = saved;
+        }
+        tab.search_due = Some(Instant::now() + Duration::from_millis(120));
+    }
+    let showing_search =
+        !query.is_empty() && tab.search_results_query.as_deref() == Some(trimmed.as_str());
     tab.shown = tab
         .entries
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| {
             let hidden_ok = prefs.hidden || !entry.name.starts_with('.');
-            let query_ok = query.is_empty() || entry.name.to_lowercase().contains(&query);
+            let query_ok = query.is_empty()
+                || showing_search
+                || entry.name.to_lowercase().contains(&query);
             let chooser_ok = if entry.folder {
                 true
             } else if dirs_only {
@@ -902,6 +965,65 @@ pub fn apply_filter_with_chooser(
     tab.scroll_anim = None;
     tab.pad_velocity = 0.0;
     tab.coasting = false;
+}
+
+pub fn poll_search(tab: &mut Tab, prefs: &FilesPrefs) -> bool {
+    if let Some(due) = tab.search_due {
+        if Instant::now() >= due {
+            tab.search_due = None;
+            let query = tab.query.trim().to_string();
+            if !query.is_empty() && !looks_like_path(&query) {
+                cancel_search(tab);
+                let cancel = Arc::new(AtomicBool::new(false));
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let root = tab.path().to_path_buf();
+                let worker_query = query.clone();
+                let worker_cancel = Arc::clone(&cancel);
+                let show_hidden = prefs.hidden;
+                if atomical::spawn_named("bwliss-files-search", move || {
+                    let result =
+                        ops::search_folder_worker(&root, &worker_query, show_hidden, &worker_cancel);
+                    let _ = sender.send(result);
+                })
+                .is_ok()
+                {
+                    tab.search_job = Some(SearchJob {
+                        query,
+                        cancel,
+                        receiver,
+                    });
+                }
+            }
+        }
+    }
+    let result = match tab.search_job.as_ref().map(|job| job.receiver.try_recv()) {
+        Some(Ok(result)) => Some(result),
+        Some(Err(TryRecvError::Disconnected)) => {
+            tab.search_job = None;
+            return true;
+        }
+        _ => None,
+    };
+    let Some(result) = result else {
+        return false;
+    };
+    let Some(job) = tab.search_job.take() else {
+        return false;
+    };
+    if job.query != tab.query.trim() || looks_like_path(&tab.query) {
+        return false;
+    }
+    if job.cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    if tab.folder_entries.is_none() {
+        tab.folder_entries = Some(std::mem::take(&mut tab.entries));
+    }
+    tab.entries = result.entries;
+    tab.search_results_query = Some(job.query);
+    tab.search_truncated = result.truncated;
+    apply_filter(tab, prefs);
+    true
 }
 
 pub fn tab_loading_visible(tab: &Tab) -> bool {
@@ -929,6 +1051,10 @@ pub fn poll_tab(tab: &mut Tab, prefs: &FilesPrefs) -> bool {
                         Ok(entries) => {
                             let soft = tab.soft_reload;
                             tab.soft_reload = false;
+                            cancel_search(tab);
+                            tab.folder_entries = None;
+                            tab.search_results_query = None;
+                            tab.search_truncated = false;
                             tab.entries = entries;
                             tab.error = None;
                             tab.as_admin = load.as_admin;

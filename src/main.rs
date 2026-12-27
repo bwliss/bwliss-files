@@ -108,6 +108,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             let home = std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .ok_or("HOME is unset")?;
+            if let Some(mimeapps) = configure_system::defaults::default_mimeapps_path() {
+                let _ = configure_system::defaults::ensure_files_mimeapps_entry(&mimeapps, false);
+            }
             let exe = std::env::current_exe()?;
             let created = portal::install_portal_in(&home, &exe)?;
             for p in &created {
@@ -268,6 +271,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     if admin_mode && !ops::is_root_process() {
         ops::run_admin_reexec(folder.as_deref())?;
         return Ok(());
+    }
+    if !admin_mode {
+        if let Some(mimeapps) = configure_system::defaults::default_mimeapps_path() {
+            let _ = configure_system::defaults::ensure_files_mimeapps_entry(&mimeapps, false);
+        }
     }
     let ipc = if chooser_mode || admin_mode {
         None

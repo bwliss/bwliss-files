@@ -797,6 +797,8 @@ impl FilesWindow {
             } else if shown.is_empty() {
                 let title_text = if tab.query.is_empty() {
                     "This folder is empty".to_owned()
+                } else if tab.searching() && tab.search_results_query.is_none() {
+                    format!("Searching for “{}”…", tab.query)
                 } else {
                     format!("Nothing matches “{}”", tab.query)
                 };
@@ -911,7 +913,18 @@ impl FilesWindow {
                     let off_y = anim.slide_y.value;
                     let item_enter = anim.enter;
                     let item_pop = anim.pop.value;
-                    names.push(entry.name.clone());
+                    let display_name = if !tab.query.is_empty() {
+                        entry
+                            .path
+                            .strip_prefix(tab.path())
+                            .ok()
+                            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                            .filter(|relative| !relative.is_empty())
+                            .unwrap_or_else(|| entry.name.clone())
+                    } else {
+                        entry.name.clone()
+                    };
+                    names.push(display_name);
                     sizes.push(entry.size.clone());
                     modifieds.push(entry.modified_text.clone());
                     let cat = category(entry);
@@ -1311,6 +1324,17 @@ impl FilesWindow {
                 &mut layout,
                 hover_anim,
                 press_anim,
+            );
+        }
+
+        if !drawer_overlay && !overlay_open {
+            self.draw_path_suggestions(
+                &mut scene,
+                &mut regions,
+                path_rect,
+                look,
+                theme,
+                hover_anim,
             );
         }
 
