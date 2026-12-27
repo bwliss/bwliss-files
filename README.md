@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/net.buwryy.bwliss-files.svg" width="128" alt=""></p>
+<p align="center"><img src="docs/assets/net.buwryy.BwlissFiles.svg" width="128" alt=""></p>
 <h1 align="center">Bwliss Files</h1>
 <p align="center">The Bwliss file manager and file chooser.</p>
 
