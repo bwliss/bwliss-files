@@ -19,6 +19,7 @@ use crate::chooser::{path_to_file_uri, ChooserConfig, ChooserFilter, ChooserMode
 pub const PORTAL_BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.bwliss";
 pub const PORTAL_OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 
+#[allow(dead_code)]
 pub(crate) struct WarmChooserRequest {
     pub config: ChooserConfig,
     pub initial_folder: Option<PathBuf>,
@@ -453,17 +454,11 @@ impl FileChooserPortal {
 
 pub fn serve_portal() -> Result<(), Box<dyn Error>> {
     let exe = std::env::current_exe()?;
-    let (warm_tx, warm_rx) = mpsc::channel();
-    let _ = atomical::spawn_named("bwliss-portal-chooser".to_owned(), move || {
-        if let Err(err) = crate::run_warm_chooser(warm_rx) {
-            atomical::log_error!("portal: warm chooser unavailable, using subprocess fallback: {err}");
-        }
-    });
     let conn = Connection::session()?;
     let iface = FileChooserPortal {
         conn: conn.clone(),
         exe,
-        warm_tx: Mutex::new(Some(warm_tx)),
+        warm_tx: Mutex::new(None),
         warm_busy: Arc::new(AtomicBool::new(false)),
     };
     conn.object_server().at(PORTAL_OBJECT_PATH, iface)?;

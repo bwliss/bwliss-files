@@ -435,6 +435,7 @@ fn load_look() -> LookConfig {
     LookConfig::load_with_extra(&prefs.extra)
 }
 
+#[allow(dead_code)]
 pub(crate) fn run_warm_chooser(
     rx: Receiver<portal::WarmChooserRequest>,
 ) -> Result<(), Box<dyn Error>> {
