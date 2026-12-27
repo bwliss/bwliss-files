@@ -295,7 +295,7 @@ impl FilesWindow {
 
     pub fn tick(&mut self, dt: f32, look: &LookConfig) -> bool {
         self.dirty |= self.thumbnails.poll();
-        let mut animating = false;
+        let mut animating = self.thumbnails.is_pending();
 
         self.motion_scale = look.motion_scale;
         let snap_motion = motion_snap(look.motion_scale, self.reduced_motion);
