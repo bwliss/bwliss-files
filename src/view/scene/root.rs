@@ -890,15 +890,13 @@ impl FilesWindow {
                         if dx.abs() > 0.5 || dy.abs() > 0.5 {
                             let sx = anim.slide_x.value + dx;
                             let sy = anim.slide_y.value + dy;
-                            anim.slide_x = glint::motion::Spring::spatial(
+                            anim.slide_x = glint::motion::Spring::styled(
                                 sx,
-                                glint::motion::MotionScheme::Expressive,
                                 glint::motion::MotionRole::DefaultSpatial,
                             );
                             anim.slide_x.retarget(0.0);
-                            anim.slide_y = glint::motion::Spring::spatial(
+                            anim.slide_y = glint::motion::Spring::styled(
                                 sy,
-                                glint::motion::MotionScheme::Expressive,
                                 glint::motion::MotionRole::DefaultSpatial,
                             );
                             anim.slide_y.retarget(0.0);

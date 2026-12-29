@@ -72,6 +72,7 @@ const APP_ID: &str = "net.buwryy.BwlissFiles";
 const BTN_LEFT: u32 = 0x110;
 
 fn main() -> ExitCode {
+    glint::motion::set_active_style(glint::motion::read_prefs_animation_style());
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

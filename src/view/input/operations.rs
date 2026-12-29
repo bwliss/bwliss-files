@@ -162,9 +162,8 @@ impl FilesWindow {
     }
 
     pub(super) fn trigger_view_switch(&mut self) {
-        self.view_shift_y = glint::motion::Spring::spatial(
+        self.view_shift_y = glint::motion::Spring::styled(
             14.0 * self.layout_scale,
-            glint::motion::MotionScheme::Expressive,
             glint::motion::MotionRole::FastSpatial,
         );
         self.view_shift_y.retarget(0.0);

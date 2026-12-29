@@ -154,10 +154,10 @@ pub struct ItemAnim {
 
 impl ItemAnim {
     pub fn new(cascading: bool, slot: usize, motion_scale: f32) -> Self {
-        use glint::motion::{MotionRole, MotionScheme, Spring};
-        let mut pop = Spring::spatial(
+        use glint::motion::{active_style, MotionRole, Spring};
+        let style = active_style();
+        let mut pop = Spring::styled(
             if cascading { 0.86 } else { 1.0 },
-            MotionScheme::Expressive,
             MotionRole::FastSpatial,
         );
         if cascading {
@@ -169,11 +169,11 @@ impl ItemAnim {
             last_slot: slot,
             last_grid: false,
             placed: false,
-            slide_x: Spring::spatial(0.0, MotionScheme::Expressive, MotionRole::DefaultSpatial),
-            slide_y: Spring::spatial(0.0, MotionScheme::Expressive, MotionRole::DefaultSpatial),
+            slide_x: Spring::styled(0.0, MotionRole::DefaultSpatial),
+            slide_y: Spring::styled(0.0, MotionRole::DefaultSpatial),
             enter: if cascading { 0.0 } else { 1.0 },
             enter_delay: if cascading {
-                (slot.min(24) as f32) * 0.016 * motion_scale.max(0.0)
+                (slot.min(24) as f32) * 0.016 * motion_scale.max(0.0) * style.duration_scale()
             } else {
                 0.0
             },
@@ -786,7 +786,7 @@ pub fn approach(current: f32, target: f32, dt: f32, rate: f32) -> f32 {
 }
 
 pub fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+    glint::motion::active_style().decel_curve(t.clamp(0.0, 1.0))
 }
 
 pub fn motion_snap(motion_scale: f32, reduced_motion: bool) -> bool {
@@ -808,7 +808,7 @@ pub fn scroll_duration(base: f32, motion_scale: f32, reduced_motion: bool) -> f3
     if motion_snap(motion_scale, reduced_motion) || !base.is_finite() || base <= 0.0 {
         0.0
     } else {
-        base * motion_scale
+        base * motion_scale * glint::motion::active_style().duration_scale()
     }
 }
 
