@@ -144,19 +144,16 @@ impl App {
             bar_edit: None,
             suggestions_cache: Vec::new(),
             suggestions_pick_cache: 0,
-            suggestions_open: glint::motion::Spring::spatial(
+            suggestions_open: glint::motion::Spring::styled(
                 0.0,
-                glint::motion::MotionScheme::Expressive,
                 glint::motion::MotionRole::FastSpatial,
             ),
-            suggestions_rows: glint::motion::Spring::spatial(
+            suggestions_rows: glint::motion::Spring::styled(
                 0.0,
-                glint::motion::MotionScheme::Expressive,
                 glint::motion::MotionRole::FastSpatial,
             ),
-            suggestions_pick_y: glint::motion::Spring::spatial(
+            suggestions_pick_y: glint::motion::Spring::styled(
                 0.0,
-                glint::motion::MotionScheme::Expressive,
                 glint::motion::MotionRole::FastSpatial,
             ),
             suggestions_swap: 1.0,
@@ -183,9 +180,8 @@ impl App {
             item_anims: HashMap::new(),
             exiting_items: Vec::new(),
             display_icon_size: initial_icon_size,
-            view_shift_y: glint::motion::Spring::spatial(
+            view_shift_y: glint::motion::Spring::styled(
                 0.0,
-                glint::motion::MotionScheme::Expressive,
                 glint::motion::MotionRole::FastSpatial,
             ),
             cascading: true,

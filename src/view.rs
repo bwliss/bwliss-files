@@ -156,9 +156,9 @@ impl ItemAnim {
     pub fn new(cascading: bool, slot: usize, motion_scale: f32) -> Self {
         use glint::motion::{active_style, MotionRole, Spring};
         let style = active_style();
-        let mut pop = Spring::new(
+        let mut pop = Spring::styled(
             if cascading { 0.86 } else { 1.0 },
-            style.spatial_spec(MotionRole::FastSpatial),
+            MotionRole::FastSpatial,
         );
         if cascading {
             pop.retarget(1.0);
@@ -169,8 +169,8 @@ impl ItemAnim {
             last_slot: slot,
             last_grid: false,
             placed: false,
-            slide_x: Spring::new(0.0, style.spatial_spec(MotionRole::DefaultSpatial)),
-            slide_y: Spring::new(0.0, style.spatial_spec(MotionRole::DefaultSpatial)),
+            slide_x: Spring::styled(0.0, MotionRole::DefaultSpatial),
+            slide_y: Spring::styled(0.0, MotionRole::DefaultSpatial),
             enter: if cascading { 0.0 } else { 1.0 },
             enter_delay: if cascading {
                 (slot.min(24) as f32) * 0.016 * motion_scale.max(0.0) * style.duration_scale()
