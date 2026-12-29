@@ -270,6 +270,7 @@ pub enum Hit {
     ChooserFilterButton,
     ChooserFilterOption(usize),
     Suggestion(usize),
+    SuggestionPanel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -686,6 +687,12 @@ pub(super) struct FilesWindow {
     dock_w: f32,
     preview_w: f32,
     bar_edit: Option<BarEdit>,
+    suggestions_cache: Vec<ops::PathSuggestion>,
+    suggestions_pick_cache: usize,
+    suggestions_open: glint::motion::Spring,
+    suggestions_rows: glint::motion::Spring,
+    suggestions_pick_y: glint::motion::Spring,
+    suggestions_swap: f32,
     rename: Option<RenameEdit>,
     hover: Option<Hit>,
     pressed: Option<Hit>,

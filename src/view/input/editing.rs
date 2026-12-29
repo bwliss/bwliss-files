@@ -124,19 +124,49 @@ impl FilesWindow {
             return;
         };
         if edit.mode != EditMode::Path {
+            self.suggestions_open.retarget(0.0);
             return;
         }
         let text = edit.text.clone();
         let current = self.current_path();
         let suggestions = ops::path_suggestions(&text, &self.home, &current, 7);
+        let changed = self.suggestions_cache.len() != suggestions.len()
+            || self
+                .suggestions_cache
+                .iter()
+                .zip(suggestions.iter())
+                .any(|(a, b)| a.path != b.path || a.label != b.label);
+        let was_open = !self.suggestions_cache.is_empty() && self.suggestions_open.target() > 0.5;
         if let Some(edit) = &mut self.bar_edit {
-            edit.suggestions = suggestions;
+            edit.suggestions = suggestions.clone();
             edit.suggestion_pick = edit.suggestion_pick.min(
                 edit.suggestions.len().saturating_sub(1),
             );
             if edit.suggestions.is_empty() {
                 edit.suggestion_pick = 0;
             }
+            self.suggestions_pick_cache = edit.suggestion_pick;
+        }
+        if suggestions.is_empty() {
+            self.suggestions_open.retarget(0.0);
+        } else {
+            let count = suggestions.len().min(7) as f32;
+            self.suggestions_cache = suggestions;
+            if !was_open {
+                self.suggestions_rows.retarget(count);
+                self.suggestions_rows.snap();
+                self.suggestions_pick_y
+                    .retarget(self.suggestions_pick_cache as f32);
+                self.suggestions_pick_y.snap();
+                self.suggestions_swap = 1.0;
+            } else {
+                self.suggestions_rows.retarget(count);
+                self.suggestions_pick_y.retarget(self.suggestions_pick_cache as f32);
+                if changed {
+                    self.suggestions_swap = 0.25;
+                }
+            }
+            self.suggestions_open.retarget(1.0);
         }
         self.dirty = true;
     }
@@ -166,6 +196,7 @@ impl FilesWindow {
         let Some(edit) = self.bar_edit.take() else {
             return;
         };
+        self.suggestions_open.retarget(0.0);
         match edit.mode {
             EditMode::Path => {
                 let text = edit.text.trim();
@@ -227,6 +258,7 @@ impl FilesWindow {
         let Some(edit) = self.bar_edit.take() else {
             return;
         };
+        self.suggestions_open.retarget(0.0);
         if edit.mode == EditMode::Filter {
             let prefs = self.prefs.clone();
             if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -1215,6 +1247,8 @@ impl FilesWindow {
                         } else {
                             edit.suggestion_pick - 1
                         };
+                        self.suggestions_pick_cache = edit.suggestion_pick;
+                        self.suggestions_pick_y.retarget(edit.suggestion_pick as f32);
                     }
                 }
                 self.dirty = true;
@@ -1224,6 +1258,8 @@ impl FilesWindow {
                 if let Some(edit) = &mut self.bar_edit {
                     if !edit.suggestions.is_empty() {
                         edit.suggestion_pick = (edit.suggestion_pick + 1) % edit.suggestions.len();
+                        self.suggestions_pick_cache = edit.suggestion_pick;
+                        self.suggestions_pick_y.retarget(edit.suggestion_pick as f32);
                     }
                 }
                 self.dirty = true;

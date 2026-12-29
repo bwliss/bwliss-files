@@ -780,6 +780,60 @@ impl FilesWindow {
             self.menu_alpha = 0.0;
         }
 
+        let sug_scale = if look.motion_scale.is_finite() {
+            look.motion_scale.max(0.01)
+        } else {
+            1.0
+        };
+        let sug_active = self
+            .bar_edit
+            .as_ref()
+            .is_some_and(|edit| edit.mode == EditMode::Path && !edit.suggestions.is_empty());
+        self.suggestions_open.retarget(if sug_active { 1.0 } else { 0.0 });
+        if snap_motion {
+            self.suggestions_open.snap();
+            self.suggestions_rows.snap();
+            self.suggestions_pick_y.snap();
+            self.suggestions_swap = 1.0;
+        } else {
+            let sug_dt = dt / sug_scale;
+            if !self.suggestions_open.is_settled() {
+                self.suggestions_open.step(sug_dt);
+                self.dirty = true;
+                animating = true;
+            }
+            if !self.suggestions_rows.is_settled() {
+                self.suggestions_rows.step(sug_dt);
+                self.dirty = true;
+                animating = true;
+            }
+            if !self.suggestions_pick_y.is_settled() {
+                self.suggestions_pick_y.step(sug_dt);
+                self.dirty = true;
+                animating = true;
+            }
+            if self.suggestions_swap < 0.999 {
+                let next_swap = approach(self.suggestions_swap, 1.0, dt_m, 18.0);
+                if (next_swap - self.suggestions_swap).abs() > 0.002 {
+                    self.suggestions_swap = next_swap;
+                    self.dirty = true;
+                    animating = true;
+                } else {
+                    self.suggestions_swap = 1.0;
+                    self.dirty = true;
+                }
+            }
+        }
+        if !sug_active && self.suggestions_open.value <= 0.004 && !self.suggestions_cache.is_empty()
+        {
+            self.suggestions_open.retarget(0.0);
+            self.suggestions_open.snap();
+            self.suggestions_cache.clear();
+            self.suggestions_rows.retarget(0.0);
+            self.suggestions_rows.snap();
+            self.dirty = true;
+        }
+
         let fold_scale = if look.motion_scale.is_finite() {
             look.motion_scale.max(0.01)
         } else {
@@ -1110,6 +1164,24 @@ impl FilesWindow {
                     self.dirty = true;
                     return;
                 }
+                if self.bar_edit.is_some()
+                    && !matches!(
+                        hit_click,
+                        Some(
+                            Hit::PathBar
+                                | Hit::EditClear
+                                | Hit::PathScrollbar
+                                | Hit::Suggestion(_)
+                                | Hit::SuggestionPanel
+                        )
+                    )
+                {
+                    self.cancel_bar_edit();
+                }
+                if matches!(hit_click, Some(Hit::SuggestionPanel)) {
+                    self.pressed = None;
+                    return;
+                }
                 if let Some(hit_click) = hit_click.clone() {
                     match hit_click {
                         Hit::Row(index) => {
@@ -1421,9 +1493,11 @@ impl FilesWindow {
                     .cloned();
                 if let Some(suggestion) = suggestion {
                     self.bar_edit = None;
+                    self.suggestions_open.retarget(0.0);
                     self.activate_typed_path(suggestion.path, out);
                 }
             }
+            Hit::SuggestionPanel => {}
             Hit::EditClear => {
                 if let Some(edit) = &mut self.bar_edit {
                     edit.text.clear();

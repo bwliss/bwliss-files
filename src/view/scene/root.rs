@@ -1327,17 +1327,6 @@ impl FilesWindow {
             );
         }
 
-        if !drawer_overlay && !overlay_open {
-            self.draw_path_suggestions(
-                &mut scene,
-                &mut regions,
-                path_rect,
-                look,
-                theme,
-                hover_anim,
-            );
-        }
-
         if let Some(snack) = self.snack.as_ref().filter(|_| !drawer_overlay) {
             let snack_h = dp(40.);
             let snack_rect = Rect {
@@ -1928,12 +1917,24 @@ impl FilesWindow {
         let mut overlay: Option<Scene> = None;
         let modal_frame = glint::modal::ModalFrame::new(self.modal_progress);
         let mut dialog_card: Option<(Rect, f32)> = None;
+        let show_suggestions = !drawer_overlay && !overlay_open && self.suggestions_visible();
         let show_tooltip = !overlay_open
             && !drawer_overlay
+            && !show_suggestions
             && self.tooltip_alpha > 0.02
             && self.tooltip_hit.is_some();
-        if drawer_overlay || overlay_open || show_tooltip {
+        if drawer_overlay || overlay_open || show_suggestions || show_tooltip {
             let mut ov = Scene::new([0.0; 4]);
+            if show_suggestions {
+                self.draw_path_suggestions(
+                    &mut ov,
+                    &mut regions,
+                    path_rect,
+                    look,
+                    theme,
+                    hover_anim,
+                );
+            }
             if drawer_overlay {
                 let scrim = Rect {
                     x: 0.0,
