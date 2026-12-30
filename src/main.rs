@@ -357,6 +357,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let wait = if preload_waiting && app.files.is_none() {
             Duration::from_millis(80)
         } else {
+            pacer.set_interval(app.frame_interval());
             pacer.next_wait(active, Duration::from_millis(50))
         };
         event_loop.dispatch(Some(wait), &mut app)?;
@@ -523,6 +524,7 @@ pub(crate) fn run_warm_chooser(
                 break;
             }
             let active = app.animating || app.files.as_ref().is_some_and(|f| f.dirty);
+            pacer.set_interval(app.frame_interval());
             let wait = pacer.next_wait(active, Duration::from_millis(25));
             if let Err(err) = event_loop.dispatch(Some(wait), &mut app) {
                 atomical::log_error!("portal: warm chooser dispatch error: {err}");
@@ -1168,6 +1170,23 @@ impl CompositorHandler for App {
         _: &wl_surface::WlSurface,
         _: &wl_output::WlOutput,
     ) {
+    }
+}
+
+impl App {
+    /// How long one frame lasts on the fastest screen.
+    fn frame_interval(&self) -> Duration {
+        let millihertz = self
+            .output
+            .outputs()
+            .filter_map(|output| self.output.info(&output))
+            .flat_map(|info| info.modes)
+            .filter(|mode| mode.current)
+            .map(|mode| mode.refresh_rate)
+            .max()
+            .unwrap_or(60_000)
+            .clamp(30_000, 480_000);
+        Duration::from_nanos(1_000_000_000_000 / millihertz as u64)
     }
 }
 
